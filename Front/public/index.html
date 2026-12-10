@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WM_Central - Irrigation Monitoring Panel</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: Arial, sans-serif;
+        }
+
+        body {
+            margin: 0;
+            padding: 8px;
+            background-color: #ececec;
+            color: #111;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .barra-botones {
+            background-color: #ffffff;
+            border: 2px solid #d0d0d0;
+            padding: 6px;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        button.action-btn {
+            border: 1px solid #444;
+            padding: 6px 12px;
+            font-weight: bold;
+            cursor: pointer;
+            color: #000;
+        }
+
+        button.action-btn:active {
+            transform: translateY(1px);
+        }
+
+        #btnStartWatering,
+        #btnActivateWS {
+            background-color: #00ff2f;
+        }
+
+        #btnBlockWS,
+        #btnDeleteWS {
+            background-color: #dd1529;
+            color: #ffffff;
+        }
+
+        .estado-conexion {
+            margin-left: auto;
+            font-size: 12px;
+            padding: 4px 8px;
+            border-radius: 3px;
+            background: #333;
+            color: #fff;
+        }
+
+        .marco-tabla {
+            flex: 1;
+            min-height: 180px;
+            background: #ffffff;
+            border: 1px solid #bdbdbd;
+            overflow: auto;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+
+        th {
+            background-color: #e4e4e4;
+            text-align: left;
+            padding: 7px 10px;
+            border-bottom: 1px solid #b5b5b5;
+            position: sticky;
+            top: 0;
+        }
+
+        td {
+            padding: 6px 10px;
+            border-bottom: 1px solid #e0e0e0;
+        }
+
+        tr.status-AVAILABLE {
+            background-color: #00ff2f;
+        }
+
+        tr.status-WATERING-GREEN {
+            background-color: #00ff2f;
+        }
+
+        tr.status-WATERING-WHITE {
+            background-color: #ffffff;
+        }
+
+        tr.status-LEAK {
+            background-color: #dd1529;
+            color: #ffffff;
+        }
+
+        tr.status-OUT_OF_SERVICE {
+            background-color: #ff7300;
+        }
+
+        tr.status-OFFLINE {
+            background-color: #9ca0a3;
+        }
+
+        tr.selected td {
+            outline: 2px solid #0033cc;
+            outline-offset: -2px;
+            font-weight: bold;
+        }
+
+        .marco-inferior {
+            display: flex;
+            gap: 10px;
+            height: 175px;
+        }
+
+        .barra-resumen {
+            width: 210px;
+            background-color: #ffffff;
+            border: 2px solid #d0d0d0;
+            padding: 4px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .resumen-titulo {
+            background-color: #dd1529;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: bold;
+            padding: 4px;
+            text-align: center;
+        }
+
+        .resumen-item {
+            font-size: 12px;
+            padding: 2px 6px;
+            background-color: #ffffff;
+        }
+
+        .marco-kafka {
+            flex: 1;
+            border: 2px solid #d0d0d0;
+            display: flex;
+            flex-direction: column;
+            background-color: #1e1e1e;
+        }
+
+        .kafka-titulo {
+            background-color: #333333;
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: bold;
+            padding: 4px 8px;
+        }
+
+        #txtKafkaLog {
+            flex: 1;
+            margin: 0;
+            padding: 8px;
+            overflow-y: auto;
+            background-color: #1e1e1e;
+            color: #00ff2f;
+            font-family: "Courier New", Courier, monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="barra-botones" id="barraBotones">
+        <button class="action-btn" id="btnStartWatering" type="button">Start watering</button>
+        <button class="action-btn" id="btnBlockWS" type="button">Block WS</button>
+        <button class="action-btn" id="btnActivateWS" type="button">Activate WS</button>
+        <button class="action-btn" id="btnDeleteWS" type="button">Delete WS</button>
+        <span class="estado-conexion" id="estadoConexion">Conectando...</span>
+    </div>
+
+    <div class="marco-tabla" id="marcoTabla">
+        <table id="tablaWS">
+            <thead>
+                <tr>
+                    <th style="width: 120px;">ID Station</th>
+                    <th style="width: 260px;">Location</th>
+                    <th style="width: 200px;">Accumulated Volume</th>
+                    <th style="width: 160px;">Status</th>
+                </tr>
+            </thead>
+            <tbody id="cuerpoTabla"></tbody>
+        </table>
+    </div>
+
+    <div class="marco-inferior">
+        <div class="barra-resumen">
+            <div class="resumen-titulo">SYSTEM SUMMARY</div>
+            <div class="resumen-item" id="txtNumAvailable">Available: 0</div>
+            <div class="resumen-item" id="txtNumWatering">Watering: 0</div>
+            <div class="resumen-item" id="txtNumLeak">Leak: 0</div>
+            <div class="resumen-item" id="txtNumOutOfService">Out of service: 0</div>
+            <div class="resumen-item" id="txtNumOffline">Offline: 0</div>
+        </div>
+
+        <div class="marco-kafka">
+            <div class="kafka-titulo">KAFKA LIVE EVENTS STREAM</div>
+            <div id="txtKafkaLog"></div>
+        </div>
+    </div>
+
+    <script>
+        const POS_ID = 0;
+        const POS_LOCATION = 1;
+        const POS_VOLUME = 2;
+        const POS_STATUS = 3;
+
+        let selectedWsId = null;
+        let wateringBlink = true;
+
+        const cuerpoTabla = document.getElementById("cuerpoTabla");
+        const txtKafkaLog = document.getElementById("txtKafkaLog");
+        const estadoConexion = document.getElementById("estadoConexion");
+
+        const txtNumAvailable = document.getElementById("txtNumAvailable");
+        const txtNumWatering = document.getElementById("txtNumWatering");
+        const txtNumLeak = document.getElementById("txtNumLeak");
+        const txtNumOutOfService = document.getElementById("txtNumOutOfService");
+        const txtNumOffline = document.getElementById("txtNumOffline");
+
+        function appendKafkaLog(mensaje) {
+            const line = document.createElement("div");
+            line.textContent = mensaje;
+            txtKafkaLog.appendChild(line);
+            txtKafkaLog.scrollTop = txtKafkaLog.scrollHeight;
+        }
+
+        function getWsSeleccionada() {
+            return selectedWsId;
+        }
+
+        async function enviarComando(prefijo) {
+            const wsId = getWsSeleccionada();
+            if (!wsId) {
+                appendKafkaLog("[AVISO] No hay estación seleccionada");
+                return;
+            }
+
+            const command = `${prefijo}${wsId}`;
+            try {
+                const res = await fetch("/api/command", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ command })
+                });
+                const data = await res.json();
+                if (!data.ok) {
+                    appendKafkaLog(`[ERROR] ${data.error || "No se pudo enviar el comando"}`);
+                }
+            } catch (err) {
+                appendKafkaLog(`[ERROR] Fallo al enviar comando: ${err.message}`);
+            }
+        }
+
+        document.getElementById("btnStartWatering").addEventListener("click", (e) => {
+            e.stopPropagation();
+            const wsId = getWsSeleccionada();
+            if (wsId) {
+                enviarComando("SOLENOID#").then(() => {
+                    fetch("/api/command", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ command: `SOLENOID#${wsId}#OPEN` })
+                    });
+                });
+            } else {
+                appendKafkaLog("[AVISO] No hay estación seleccionada");
+            }
+        });
+
+        // Reemplazamos el listener anterior para enviar el formato exacto SOLENOID#<id>#OPEN y SOLENOID#<id>#CLOSE
+        const btnStart = document.getElementById("btnStartWatering");
+        const btnStartClone = btnStart.cloneNode(true);
+        btnStart.replaceWith(btnStartClone);
+
+        document.getElementById("btnStartWatering").addEventListener("click", async (e) => {
+            e.stopPropagation();
+            const wsId = getWsSeleccionada();
+            if (!wsId) {
+                appendKafkaLog("[AVISO] No hay estación seleccionada");
+                return;
+            }
+            await fetch("/api/command", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ command: `SOLENOID#${wsId}#OPEN` })
+            });
+        });
+
+        document.getElementById("btnBlockWS").addEventListener("click", async (e) => {
+            e.stopPropagation();
+            const wsId = getWsSeleccionada();
+            if (!wsId) {
+                appendKafkaLog("[AVISO] No hay estación seleccionada");
+                return;
+            }
+            await fetch("/api/command", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ command: `SOLENOID#${wsId}#CLOSE` })
+            });
+        });
+
+        document.getElementById("btnActivateWS").addEventListener("click", (e) => {
+            e.stopPropagation();
+            enviarComando("ACTIVATE#");
+        });
+
+        document.getElementById("btnDeleteWS").addEventListener("click", (e) => {
+            e.stopPropagation();
+            enviarComando("DELETE#");
+        });
+
+        document.addEventListener("click", (e) => {
+            const clickedTable = e.target.closest("#tablaWS");
+            const clickedButton = e.target.closest("button.action-btn");
+            if (!clickedTable && !clickedButton) {
+                selectedWsId = null;
+                document.querySelectorAll("#cuerpoTabla tr.selected").forEach((tr) => {
+                    tr.classList.remove("selected");
+                });
+            }
+        });
+
+        async function refrescarInterfaz() {
+            try {
+                const res = await fetch("/api/ws");
+                const payload = await res.json();
+
+                if (!payload.ok || !payload.data) {
+                    estadoConexion.textContent = "Desconectado";
+                    estadoConexion.style.backgroundColor = "#dd1529";
+                    return;
+                }
+
+                estadoConexion.textContent = "Conectado";
+                estadoConexion.style.backgroundColor = "#1b7e2e";
+
+                const datos = payload.data;
+                const estaciones = Array.isArray(datos.estaciones) ? datos.estaciones : [];
+
+                cuerpoTabla.innerHTML = "";
+                let stillSelected = false;
+
+                for (const est of estaciones) {
+                    const id = est[POS_ID];
+                    const location = est[POS_LOCATION];
+                    const volume = est[POS_VOLUME];
+                    const status = est[POS_STATUS];
+
+                    const tr = document.createElement("tr");
+                    if (status === "WATERING") {
+                        tr.classList.add(wateringBlink ? "status-WATERING-GREEN" : "status-WATERING-WHITE");
+                    } else if (status) {
+                        tr.classList.add(`status-${status}`);
+                    }
+
+                    if (selectedWsId !== null && String(id) === String(selectedWsId)) {
+                        tr.classList.add("selected");
+                        stillSelected = true;
+                    }
+
+                    tr.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        selectedWsId = id;
+                        document.querySelectorAll("#cuerpoTabla tr.selected").forEach((row) => {
+                            row.classList.remove("selected");
+                        });
+                        tr.classList.add("selected");
+                    });
+
+                    const tdId = document.createElement("td");
+                    tdId.textContent = id ?? "";
+                    const tdLoc = document.createElement("td");
+                    tdLoc.textContent = location ?? "";
+                    const tdVol = document.createElement("td");
+                    tdVol.textContent = volume ?? "";
+                    const tdSt = document.createElement("td");
+                    tdSt.textContent = status ?? "";
+
+                    tr.append(tdId, tdLoc, tdVol, tdSt);
+                    cuerpoTabla.appendChild(tr);
+                }
+
+                if (!stillSelected) {
+                    selectedWsId = null;
+                }
+
+                txtNumAvailable.textContent = `Available: ${datos.AVAILABLE ?? 0}`;
+                txtNumWatering.textContent = `Watering: ${datos.WATERING ?? 0}`;
+                txtNumLeak.textContent = `Leak: ${datos.LEAK ?? 0}`;
+                txtNumOutOfService.textContent = `Out of service: ${datos.OUT_OF_SERVICE ?? 0}`;
+                txtNumOffline.textContent = `Offline: ${datos.OFFLINE ?? 0}`;
+
+                const logsNuevos = Array.isArray(datos.logs_kafka) ? datos.logs_kafka : [];
+                for (const log of logsNuevos) {
+                    appendKafkaLog(log);
+                }
+            } catch (err) {
+                estadoConexion.textContent = "Error";
+                estadoConexion.style.backgroundColor = "#dd1529";
+            } finally {
+                wateringBlink = !wateringBlink;
+            }
+        }
+
+        appendKafkaLog("[INFO] Conectado al panel web. Esperando eventos...");
+        refrescarInterfaz();
+        setInterval(refrescarInterfaz, 500);
+    </script>
+</body>
+
+</html>
