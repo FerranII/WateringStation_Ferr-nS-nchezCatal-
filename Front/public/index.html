@@ -182,6 +182,11 @@
             white-space: pre-wrap;
             word-break: break-word;
         }
+
+        .kafka-error {
+            color: #ff4d4d;
+            font-weight: bold;
+        }
     </style>
 </head>
 
@@ -232,6 +237,8 @@
 
         let selectedWsId = null;
         let wateringBlink = true;
+        let isConnected = null;
+        const ERROR_CENTRAL_MSG = "¡ERROR: No es posible conectarse con WM_Central!";
 
         const cuerpoTabla = document.getElementById("cuerpoTabla");
         const txtKafkaLog = document.getElementById("txtKafkaLog");
@@ -243,25 +250,30 @@
         const txtNumOutOfService = document.getElementById("txtNumOutOfService");
         const txtNumOffline = document.getElementById("txtNumOffline");
 
-        function appendKafkaLog(mensaje) {
+        function appendKafkaLog(mensaje, isError = false) {
             const line = document.createElement("div");
             line.textContent = mensaje;
+            if (isError) {
+                line.classList.add("kafka-error");
+            }
             txtKafkaLog.appendChild(line);
             txtKafkaLog.scrollTop = txtKafkaLog.scrollHeight;
+        }
+
+        function marcarDesconexionCentral() {
+            estadoConexion.textContent = "Desconectado";
+            estadoConexion.style.backgroundColor = "#dd1529";
+            if (isConnected !== false) {
+                appendKafkaLog(ERROR_CENTRAL_MSG, true);
+                isConnected = false;
+            }
         }
 
         function getWsSeleccionada() {
             return selectedWsId;
         }
 
-        async function enviarComando(prefijo) {
-            const wsId = getWsSeleccionada();
-            if (!wsId) {
-                appendKafkaLog("[AVISO] No hay estación seleccionada");
-                return;
-            }
-
-            const command = `${prefijo}${wsId}`;
+        async function enviarComandoExacto(command) {
             try {
                 const res = await fetch("/api/command", {
                     method: "POST",
@@ -270,33 +282,25 @@
                 });
                 const data = await res.json();
                 if (!data.ok) {
-                    appendKafkaLog(`[ERROR] ${data.error || "No se pudo enviar el comando"}`);
+                    if (data.connected === false) {
+                        marcarDesconexionCentral();
+                    } else {
+                        appendKafkaLog(`[ERROR] ${data.error || "No se pudo enviar el comando"}`, true);
+                    }
                 }
             } catch (err) {
-                appendKafkaLog(`[ERROR] Fallo al enviar comando: ${err.message}`);
+                marcarDesconexionCentral();
             }
         }
 
-        document.getElementById("btnStartWatering").addEventListener("click", (e) => {
-            e.stopPropagation();
+        async function enviarComando(prefijo) {
             const wsId = getWsSeleccionada();
-            if (wsId) {
-                enviarComando("SOLENOID#").then(() => {
-                    fetch("/api/command", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ command: `SOLENOID#${wsId}#OPEN` })
-                    });
-                });
-            } else {
+            if (!wsId) {
                 appendKafkaLog("[AVISO] No hay estación seleccionada");
+                return;
             }
-        });
-
-        // Reemplazamos el listener anterior para enviar el formato exacto SOLENOID#<id>#OPEN y SOLENOID#<id>#CLOSE
-        const btnStart = document.getElementById("btnStartWatering");
-        const btnStartClone = btnStart.cloneNode(true);
-        btnStart.replaceWith(btnStartClone);
+            await enviarComandoExacto(`${prefijo}${wsId}`);
+        }
 
         document.getElementById("btnStartWatering").addEventListener("click", async (e) => {
             e.stopPropagation();
@@ -305,11 +309,7 @@
                 appendKafkaLog("[AVISO] No hay estación seleccionada");
                 return;
             }
-            await fetch("/api/command", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ command: `SOLENOID#${wsId}#OPEN` })
-            });
+            await enviarComandoExacto(`SOLENOID#${wsId}#OPEN`);
         });
 
         document.getElementById("btnBlockWS").addEventListener("click", async (e) => {
@@ -319,11 +319,7 @@
                 appendKafkaLog("[AVISO] No hay estación seleccionada");
                 return;
             }
-            await fetch("/api/command", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ command: `SOLENOID#${wsId}#CLOSE` })
-            });
+            await enviarComandoExacto(`SOLENOID#${wsId}#CLOSE`);
         });
 
         document.getElementById("btnActivateWS").addEventListener("click", (e) => {
@@ -352,14 +348,14 @@
                 const res = await fetch("/api/ws");
                 const payload = await res.json();
 
-                if (!payload.ok || !payload.data) {
-                    estadoConexion.textContent = "Desconectado";
-                    estadoConexion.style.backgroundColor = "#dd1529";
+                if (!payload.ok || payload.connected === false || !payload.data) {
+                    marcarDesconexionCentral();
                     return;
                 }
 
                 estadoConexion.textContent = "Conectado";
                 estadoConexion.style.backgroundColor = "#1b7e2e";
+                isConnected = true;
 
                 const datos = payload.data;
                 const estaciones = Array.isArray(datos.estaciones) ? datos.estaciones : [];
@@ -422,8 +418,7 @@
                     appendKafkaLog(log);
                 }
             } catch (err) {
-                estadoConexion.textContent = "Error";
-                estadoConexion.style.backgroundColor = "#dd1529";
+                marcarDesconexionCentral();
             } finally {
                 wateringBlink = !wateringBlink;
             }
