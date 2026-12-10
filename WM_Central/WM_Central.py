@@ -105,7 +105,7 @@ def actualizar_estado_WS(ID, Status):
 
         cursor.execute("SELECT Status FROM WS WHERE ID = ?", (ID,))
         resultado = cursor.fetchone()
-        if not resultado:          # la estación no existe (p. ej. borrada)
+        if not resultado:
             conexion.close()
             return
         old_estado = resultado[0]
@@ -334,15 +334,12 @@ if __name__ == "__main__":
     server.bind(ADDR)
 
     NUMERO_CLIENTES = 0
-    WATERING, AVAILABLE, LEAK, OUT_OF_SERVICE, OFFLINE = 0, 0, 0, 0, 0
 
     print("Conectado central")
     estaciones = obtener_todas_WS()
     for estacion in estaciones:
         actualizar_estado_WS(estacion[POS_ID], "OFFLINE")
         print(f"Estación ID: {estacion[POS_ID]}, Ubicación: {estacion[POS_LOCATION]}, Volume: {estacion[POS_VOLUME]}, Status: {estacion[POS_STATUS]}")
-    OFFLINE = len(estaciones)
-    WATERING, AVAILABLE, LEAK, OUT_OF_SERVICE = 0, 0, 0, 0
     
     hilo_servidor = threading.Thread(target=start, daemon=True)
     hilo_servidor.start()

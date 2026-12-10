@@ -30,7 +30,7 @@ def conectar_servidor():
     global client_socket
     try:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client_socket.settimeout(4.0)
+        client_socket.settimeout(10.0)
         client_socket.connect(ADDR)
         client_socket.settimeout(None)
         print(f"[CONECTADO] Conectado exitosamente al servidor en {SERVER_IP}:{PORT}")
