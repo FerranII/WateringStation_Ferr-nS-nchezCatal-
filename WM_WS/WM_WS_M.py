@@ -25,71 +25,32 @@ def recv_msg(client):
         return client.recv(msg_length).decode(FORMAT)
     return ""
 
-def conect_to_registry(ws_id, ubicacion, registry_url, accion, verify_ssl=False, auth_token=None,):
-    if not registry_url:
-        print("[REGISTRY ERROR] No hay URL de WM_Registry")
-        return None
-    headers = {"Content-Type": "application/json"}
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-        
-    accion = accion.lower().strip()
-    try:
-        if accion == "alta":
-            payload = {
-                "id": ws_id,
-                "location": ubicacion,
-            }
-            resp = requests.post(
-                f"{registry_url}/ws",
-                json=payload,
-                headers=headers,
-                verify=verify_ssl,
-                timeout=5,
-            )
-        elif accion == "baja":
-            resp = requests.delete(
-                f"{registry_url}/ws/{ws_id}",
-                headers=headers,
-                verify=verify_ssl,
-                timeout=5,
-            )
-        elif accion == "estado":
-            resp = requests.get(
-                f"{registry_url}/ws/{ws_id}",
-                headers=headers,
-                verify=verify_ssl,
-                timeout=5,
-            )
-        else:
-            print(f"[REGISTRY ERROR] Acción no válida: {accion}")
-            return None
+REGISTRY_URL = os.environ.get("REGISTRY_URL", "http://centerbeam.proxy.rlwy.net:15952")
+def connect_to_registry(ws_id, location):
+    url = f"{REGISTRY_URL.rstrip('/')}/ws_registry"
+    payload = {"id": ws_id, "location": location}
 
-        resp.raise_for_status()
+    try:
+        resp = requests.post(url, json=payload, timeout=10)
         data = resp.json() if resp.content else {}
 
-        credenciales = (
-            data.get("credenciales")
-            or data.get("credentials")
-            or data.get("token")
-            or data.get("api_key")
-            or data.get("clave")
-        )
-        print(f"[REGISTRY OK] Acción '{accion}' completada para {ws_id} (HTTP {resp.status_code}).")
-        return {
-            "status_code": resp.status_code,
-            "credenciales": credenciales,
-            "data": data,
-        }
+        if resp.status_code == 409:
+            check = requests.get(f"{url}/{ws_id}", timeout=10)
+            check_data = check.json() if check.content else {}
+            if check.status_code == 200 and check_data.get("ok") and check_data.get("estaciones"):
+                print(f"[REGISTRY] Estación '{ws_id}' ya registrada previamente.")
+                return True
+        if resp.status_code in (200, 201) and data.get("ok"):
+            print(f"[REGISTRY] Estación '{ws_id}' registrada correctamente.")
+            return True
 
-    except requests.exceptions.SSLError as e:
-        print(f"[REGISTRY SSL ERROR] Fallo en el canal seguro con {registry_url}: {e}")
-    except requests.exceptions.RequestException as e:
-        print(f"[REGISTRY ERROR] No se pudo comunicar con WM_Registry ({registry_url}): {e}")
-    except ValueError as e:
-        print(f"[REGISTRY ERROR] Respuesta no válida (no es JSON): {e}")
+        print(f"[REGISTRY ERROR] Respuesta {resp.status_code}: {data}")
+        return False
 
-    return None
+    except requests.RequestException as e:
+        print(f"[REGISTRY ERROR] No se pudo conectar a {url}: {e}")
+        return False
+    
 
 def check_engine(client_engine, client_central):
     try:
@@ -149,6 +110,11 @@ if  (len(sys.argv) == 6):
     ID_ESTACION = sys.argv[4]
     UBICACION = sys.argv[5]
     
+    #Registry
+    if not connect_to_registry(ID_ESTACION, UBICACION):
+        print("[ERROR CRÍTICO] No se pudo registrar/verificar la estación en WM_Registry.")
+        sys.exit(1)
+        
     try: #Central
         ADDR_CENTRAL = (IP_CENTRAL, PORT_CENTRAL)
         client_central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

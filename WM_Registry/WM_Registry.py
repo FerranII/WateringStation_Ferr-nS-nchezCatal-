@@ -37,7 +37,7 @@ def obtener_estaciones():
     try:
         with get_db_connection() as conn:
             filas = conn.execute(
-                "SELECT ID, Location, Registered, Last_Connection FROM registered_ws"
+                "SELECT ID, Location, Registered, Last_Connection FROM WS_REGISTRY"
             ).fetchall()
 
         estaciones = [
@@ -60,7 +60,7 @@ def obtener_estacion(ws_id):
     try:
         with get_db_connection() as conn:
             filas = conn.execute(
-                "SELECT ID, Location, Registered, Last_Connection FROM registered_ws WHERE ID = ?", (ws_id,)
+                "SELECT ID, Location, Registered, Last_Connection FROM WS_REGISTRY WHERE ID = ?", (ws_id,)
             ).fetchall()
 
         estaciones = [
