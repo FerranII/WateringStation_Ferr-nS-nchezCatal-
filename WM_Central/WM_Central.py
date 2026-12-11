@@ -36,10 +36,10 @@ def send(msg, client):
 
 ############# BASE DE DATOS ###############################
 if os.path.exists("/data"):
-    DB_PATH = "/data/WS_BaseDatos.db"
-    if not os.path.exists(DB_PATH) and os.path.exists("WS_BaseDatos.db"): shutil.copy("WS_BaseDatos.db", DB_PATH)
+    DB_PATH = "/data/Central_BD.db"
+    if not os.path.exists(DB_PATH) and os.path.exists("Central_BD.db"): shutil.copy("Central_BD.db", DB_PATH)
 else:
-    DB_PATH = "WS_BaseDatos.db"
+    DB_PATH = "Central_BD.db"
 
 def obetener_WS(ID):
     try:
