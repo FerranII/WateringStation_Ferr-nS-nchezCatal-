@@ -49,7 +49,7 @@ def obtener_estaciones():
             }
             for fila in filas
         ]
-        return jsonify({"ok": True, "estaciones": estaciones}), 200
+        return jsonify({"ok": True, "Estaciones": estaciones}), 200
     
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
@@ -72,7 +72,7 @@ def obtener_estacion(ws_id):
             }
             for fila in filas
         ]
-        return jsonify({"ok": True, "estaciones": estaciones}), 200
+        return jsonify({"ok": True, "Estación": estaciones}), 200
     
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
@@ -96,7 +96,7 @@ def registrar_estacion():
                     (ws_id, 1, None),
                 )
             conn.commit()
-        return jsonify({"ok": True, "message": "Estación registrada correctamente"}), 201
+        return jsonify({"ok": True, "message": "Estación registrada"}), 201
 
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
@@ -112,7 +112,7 @@ def eliminar_estacion(ws_id):
             )
             conn.commit()
 
-        return jsonify({"ok": True, "message": "Estación eliminada correctamente"}), 200
+        return jsonify({"ok": True, "message": "Estación eliminada"}), 200
 
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500

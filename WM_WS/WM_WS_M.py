@@ -115,6 +115,8 @@ if  (len(sys.argv) == 6):
         print("[ERROR CRÍTICO] No se pudo registrar/verificar la estación en WM_Registry.")
         sys.exit(1)
         
+    print(f"[INFO] Estación '{ID_ESTACION}' verificada en WM_Registry.")
+        
     try: #Central
         ADDR_CENTRAL = (IP_CENTRAL, PORT_CENTRAL)
         client_central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

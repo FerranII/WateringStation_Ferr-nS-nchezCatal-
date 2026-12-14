@@ -1,2 +1,4 @@
 kafka-python
 sympy
+flask
+requests
