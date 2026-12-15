@@ -10,7 +10,7 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 
 HEADER = 64
-PORT = 6000
+PORT = 5000
 SERVER = "0.0.0.0"
 ADDR = (SERVER, PORT)
 FORMAT = 'utf-8'
@@ -60,7 +60,8 @@ def obtener_estacion(ws_id):
     try:
         with get_db_connection() as conn:
             filas = conn.execute(
-                "SELECT ID, Location, Registered, Last_Connection FROM WS_REGISTRY WHERE ID = ?", (ws_id,)
+                "SELECT ID, Location, Registered, Last_Connection FROM WS_REGISTRY WHERE ID = ?",
+                (ws_id,),
             ).fetchall()
 
         estaciones = [
@@ -72,8 +73,7 @@ def obtener_estacion(ws_id):
             }
             for fila in filas
         ]
-        return jsonify({"ok": True, "Estación": estaciones}), 200
-    
+        return jsonify({"ok": True, "estaciones": estaciones}), 200
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
 
@@ -83,21 +83,22 @@ def registrar_estacion():
     data = request.get_json(silent=True) or {}
     ws_id = data.get("id")
     location = data.get("location")
+    if not ws_id:
+        return jsonify({"ok": False, "error": "Falta el id"}), 400
     try:
         with get_db_connection() as conn:
-            if location:
-                conn.execute(
-                    "INSERT INTO WS_REGISTRY (ID, Location, Registered, Last_Connection) VALUES (?, ?, ?, ?)",
-                    (ws_id, location, 1, None),
-                )
-            else:
-                conn.execute(
-                    "INSERT INTO WS_REGISTRY (ID, Registered, Last_Connection) VALUES (?, ?, ?)",
-                    (ws_id, 1, None),
-                )
+            existe = conn.execute(
+                "SELECT ID FROM WS_REGISTRY WHERE ID = ?", (ws_id,)
+            ).fetchone()
+            if existe:
+                return jsonify({"ok": False, "error": "Estación ya registrada"}), 409
+
+            conn.execute(
+                "INSERT INTO WS_REGISTRY (ID, Location, Registered, Last_Connection) VALUES (?, ?, ?, ?)",
+                (ws_id, location, 1, None),
+            )
             conn.commit()
         return jsonify({"ok": True, "message": "Estación registrada"}), 201
-
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
 
@@ -116,3 +117,7 @@ def eliminar_estacion(ws_id):
 
     except sqlite3.Error as e:
         return jsonify({"ok": False, "error": f"Error en base de datos: {e}"}), 500
+    
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
