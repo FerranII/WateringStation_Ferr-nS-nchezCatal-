@@ -264,10 +264,10 @@
         function marcarDesconexionCentral() {
             estadoConexion.textContent = "Desconectado";
             estadoConexion.style.backgroundColor = "#dd1529";
-            if (isConnected !== false || ultimoErrorCentral !== msg) {
-                appendKafkaLog(msg, true);
+            if (isConnected !== false || ultimoErrorCentral !== ERROR_CENTRAL_MSG) {
+                appendKafkaLog(ERROR_CENTRAL_MSG, true);
                 isConnected = false;
-                ultimoErrorCentral = msg;
+                ultimoErrorCentral = ERROR_CENTRAL_MSG;
             }
         }
 
