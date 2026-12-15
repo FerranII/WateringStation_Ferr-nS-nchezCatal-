@@ -238,6 +238,7 @@
         let selectedWsId = null;
         let wateringBlink = true;
         let isConnected = null;
+        let ultimoErrorCentral = null;
         const ERROR_CENTRAL_MSG = "¡ERROR: No es posible conectarse con WM_Central!";
 
         const cuerpoTabla = document.getElementById("cuerpoTabla");
@@ -263,9 +264,10 @@
         function marcarDesconexionCentral() {
             estadoConexion.textContent = "Desconectado";
             estadoConexion.style.backgroundColor = "#dd1529";
-            if (isConnected !== false) {
-                appendKafkaLog(ERROR_CENTRAL_MSG, true);
+            if (isConnected !== false || ultimoErrorCentral !== msg) {
+                appendKafkaLog(msg, true);
                 isConnected = false;
+                ultimoErrorCentral = msg;
             }
         }
 
@@ -353,9 +355,13 @@
                     return;
                 }
 
+                if (isConnected === false) {
+                    appendKafkaLog("[INFO] Conexión restablecida con WM_Central.");
+                }
                 estadoConexion.textContent = "Conectado";
                 estadoConexion.style.backgroundColor = "#1b7e2e";
                 isConnected = true;
+                ultimoErrorCentral = null;
 
                 const datos = payload.data;
                 const estaciones = Array.isArray(datos.estaciones) ? datos.estaciones : [];
