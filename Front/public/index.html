@@ -239,6 +239,7 @@
         let wateringBlink = true;
         let isConnected = null;
         let ultimoErrorCentral = null;
+        let refrescoEnCurso = false;
         const ERROR_CENTRAL_MSG = "¡ERROR: No es posible conectarse con WM_Central!";
 
         const cuerpoTabla = document.getElementById("cuerpoTabla");
@@ -269,6 +270,15 @@
                 isConnected = false;
                 ultimoErrorCentral = ERROR_CENTRAL_MSG;
             }
+        }
+
+        function aplicarColorWateringFilas() {
+            const claseActiva = wateringBlink ? "status-WATERING-GREEN" : "status-WATERING-WHITE";
+            const claseInactiva = wateringBlink ? "status-WATERING-WHITE" : "status-WATERING-GREEN";
+            document.querySelectorAll('#cuerpoTabla tr[data-status="WATERING"]').forEach((tr) => {
+                tr.classList.remove(claseInactiva);
+                tr.classList.add(claseActiva);
+            });
         }
 
         function getWsSeleccionada() {
@@ -346,6 +356,10 @@
         });
 
         async function refrescarInterfaz() {
+            if (refrescoEnCurso) {
+                return;
+            }
+            refrescoEnCurso = true;
             try {
                 const res = await fetch("/api/ws");
                 const payload = await res.json();
@@ -376,6 +390,7 @@
                     const status = est[POS_STATUS];
 
                     const tr = document.createElement("tr");
+                    tr.dataset.status = status ?? "";
                     if (status === "WATERING") {
                         tr.classList.add(wateringBlink ? "status-WATERING-GREEN" : "status-WATERING-WHITE");
                     } else if (status) {
@@ -426,9 +441,14 @@
             } catch (err) {
                 marcarDesconexionCentral();
             } finally {
-                wateringBlink = !wateringBlink;
+                refrescoEnCurso = false;
             }
         }
+
+        setInterval(() => {
+            wateringBlink = !wateringBlink;
+            aplicarColorWateringFilas();
+        }, 500);
 
         appendKafkaLog("[INFO] Conectado al panel web. Esperando eventos...");
         refrescarInterfaz();

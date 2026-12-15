@@ -9,37 +9,56 @@ HEADER = 64
 FORMAT = "utf-8"
 WM_CENTRAL_HOST = os.environ.get("WM_CENTRAL_HOST", "localhost")
 WM_CENTRAL_PORT = int(os.environ.get("WM_CENTRAL_PORT", 5050))
+SOCKET_TIMEOUT = float(os.environ.get("WM_CENTRAL_TIMEOUT", "10.0"))
 ESTADOS_VALIDOS = ["AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "OFFLINE"]
 
-####Socket con Central#######
-def enviar_central(comando):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(5.0)
-        sock.connect((WM_CENTRAL_HOST, WM_CENTRAL_PORT))
-
-        mensaje = comando.encode(FORMAT)
-        longitud = str(len(mensaje)).encode(FORMAT)
-        longitud += b" " * (HEADER - len(longitud))
-        sock.sendall(longitud)
-        sock.sendall(mensaje)
-
-        raw_len = sock.recv(HEADER)
-        if not raw_len:
+def recvall(sock, n):
+    chunks = []
+    recibido = 0
+    while recibido < n:
+        parte = sock.recv(min(n - recibido, 4096))
+        if not parte:
             return None
-        msg_len = int(raw_len.decode(FORMAT).strip())
-        chunks = []
-        recibido = 0
-        while recibido < msg_len:
-            parte = sock.recv(min(msg_len - recibido, 4096))
-            if not parte:
-                break
-            chunks.append(parte)
-            recibido += len(parte)
-        return b"".join(chunks).decode(FORMAT)
+        chunks.append(parte)
+        recibido += len(parte)
+    return b"".join(chunks)
+
+#### Socket con Central #######
+def enviar_central(comando, reintentos_timeout=0):
+    ultimo_error = None
+    for intento in range(reintentos_timeout + 1):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(SOCKET_TIMEOUT)
+                sock.connect((WM_CENTRAL_HOST, WM_CENTRAL_PORT))
+
+                mensaje = comando.encode(FORMAT)
+                longitud = str(len(mensaje)).encode(FORMAT)
+                longitud += b" " * (HEADER - len(longitud))
+                sock.sendall(longitud)
+                sock.sendall(mensaje)
+
+                raw_len = recvall(sock, HEADER)
+                if not raw_len:
+                    return None
+                msg_len = int(raw_len.decode(FORMAT).strip())
+                cuerpo = recvall(sock, msg_len)
+                if cuerpo is None:
+                    return None
+                return cuerpo.decode(FORMAT)
+        except (TimeoutError, socket.timeout) as e:
+            ultimo_error = e
+            if intento < reintentos_timeout:
+                continue
+            raise
+        except Exception as e:
+            ultimo_error = e
+            raise
+    raise ultimo_error
 
 
 def obtener_resumen_central():
-    respuesta = enviar_central("GET_ALL_WS")
+    respuesta = enviar_central("GET_ALL_WS", reintentos_timeout=1)
     if not respuesta:
         raise RuntimeError("Respuesta vacía de WM_Central")
     datos = json.loads(respuesta)
@@ -59,7 +78,7 @@ def obtener_resumen_central():
     }
 
 
-##################API REST##########
+################## API REST ##########
 @app.route("/ws", methods=["GET"])
 def listar_estaciones():
     try:
@@ -138,6 +157,7 @@ def recibir_alerta_clima(ws_id=None):
         }), 200
     except Exception as e:
         return jsonify({"ok": False, "error": f"Error enviando alerta a WM_Central: {e}"}), 503
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5051))
