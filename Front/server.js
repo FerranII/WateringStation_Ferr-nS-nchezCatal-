@@ -104,7 +104,7 @@ app.post("/api/command", async (req, res) => {
     try {
         if (accion === "DELETE" && partes.length === 2) {
             const wsId = encodeURIComponent(partes[1]);
-            await apiCentralRequest(`/ws/${wsId}`, { method: "DELETE" }, 1);
+            await apiCentralRequest(`/ws/${wsId}`, { method: "DELETE" }, 0);
             return res.json({ ok: true, sent: command });
         }
 
@@ -113,7 +113,7 @@ app.post("/api/command", async (req, res) => {
             await apiCentralRequest(`/ws/${wsId}/status`, {
                 method: "PATCH",
                 body: JSON.stringify({ status: "AVAILABLE" })
-            }, 1);
+            }, 0);
             return res.json({ ok: true, sent: command });
         }
 
@@ -123,7 +123,7 @@ app.post("/api/command", async (req, res) => {
             await apiCentralRequest(`/ws/${wsId}/status`, {
                 method: "PATCH",
                 body: JSON.stringify({ status: estadoObjetivo })
-            }, 1);
+            }, 0);
             return res.json({ ok: true, sent: command });
         }
 

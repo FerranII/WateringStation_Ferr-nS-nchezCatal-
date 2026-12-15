@@ -14,6 +14,7 @@ ADDR = (SERVER, PORT)
 FORMAT = 'utf-8'
 FIN = "FIN"
 MAX_CONEXIONES = 250
+NUMERO_CLIENTES = 0
 POS_ID, POS_LOCATION, POS_VOLUME, POS_STATUS = 0, 1, 2, 3
 ESTADOS_VALIDOS = ["AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "OFFLINE"]
 
@@ -177,17 +178,20 @@ def send_kafka(tipo_evento, id_estacion, estado, ubicacion=""):
 
 
 def start():
-    global NUMERO_CLIENTES
     server.listen()
     print(f"[LISTENING] Servidor backend a la escucha en {SERVER}:{PORT}")
     while True:
         conn, addr = server.accept()
-        if NUMERO_CLIENTES < MAX_CONEXIONES:
-            NUMERO_CLIENTES += 1
+        with LOCK_MONITORES:
+            puede_conectar = NUMERO_CLIENTES < MAX_CONEXIONES
+            if puede_conectar:
+                NUMERO_CLIENTES += 1
+                activos = NUMERO_CLIENTES
+        if puede_conectar:
             thread = threading.Thread(target=handle_client, args=(conn, addr))
             thread.daemon = True
             thread.start()
-            print(f"CLIENTES ACTIVOS: {NUMERO_CLIENTES}")
+            print(f"CLIENTES ACTIVOS: {activos}")
         else:
             print("OOppsss... DEMASIADAS CONEXIONES.")
             send("OOppsss... DEMASIADAS CONEXIONES.", conn)
@@ -195,7 +199,6 @@ def start():
 
 
 def handle_client(conn, addr):
-    global NUMERO_CLIENTES
     connected = True
     id_registro = None
     print(f"[NUEVA CONEXION] {addr} connected.")
@@ -363,9 +366,7 @@ def check_irrigation(ID):
 if __name__ == "__main__":
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(ADDR)
-
-    NUMERO_CLIENTES = 0
-
+    
     print("Conectado central")
     estaciones = obtener_todas_WS()
     for estacion in estaciones:
