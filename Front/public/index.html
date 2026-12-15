@@ -305,13 +305,17 @@
                 const data = await res.json();
                 if (!data.ok) {
                     if (data.connected === false) {
-                        marcarDesconexionCentral();
+                        registrarFalloRefresco();
+                        appendKafkaLog(`[AVISO] Reintentando comando (${data.error || "timeout"})...`, true);
                     } else {
                         appendKafkaLog(`[ERROR] ${data.error || "No se pudo enviar el comando"}`, true);
                     }
+                } else {
+                    fallosConsecutivos = 0;
                 }
             } catch (err) {
-                marcarDesconexionCentral();
+                registrarFalloRefresco();
+                appendKafkaLog("[AVISO] Error puntual al enviar comando; comprobando conexión...", true);
             }
         }
 
