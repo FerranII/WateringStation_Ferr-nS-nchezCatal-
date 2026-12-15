@@ -26,12 +26,12 @@ def teclado():
             tecla = input().strip().lower()
             if tecla == 'k':
                 health_engine = "OK" if health_engine == "KO" else "KO"
-                print(f"[Engine] Health -> {health_engine}")
+                print(f"Health -> {health_engine}")
             elif tecla == 'q':
-                print("[Engine] Apagando...")
+                print("Apagando...")
                 os._exit(0)
     except Exception as e:
-        print(f"[Engine] Error por teclado: {e}")
+        print(f"Error por teclado: {e}")
             
 def health_check(msg): #devuelve los datos de la engine
     global flow_meter, accum_Vol, solenoid_valve, health_engine
@@ -87,7 +87,7 @@ def handle_client(conn, addr):
                     solenoid_valve = False
                 continue
             
-            print(f" He recibido del cliente [{addr}] el mensaje: {msg}")
+            print(f"He recibido del cliente [{addr}] el mensaje: {msg}")
             conn.send(f"HOLA CLIENTE: He recibido tu mensaje: {msg} ".encode(FORMAT))
         else:
             break

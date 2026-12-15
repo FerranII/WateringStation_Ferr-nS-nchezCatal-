@@ -12,41 +12,49 @@ const ESTADOS_VALIDOS = ["AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "OFF
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
-async function apiCentralRequest(endpoint, options = {}) {
+async function apiCentralRequest(endpoint, options = {}, retries = 1) {
     const url = `${API_CENTRAL_URL}${endpoint}`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    let lastErr;
 
-    try {
-        const res = await fetch(url, {
-            ...options,
-            headers: {
-                "Content-Type": "application/json",
-                ...(options.headers || {})
-            },
-            signal: controller.signal
-        });
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok || payload.ok === false) {
-            throw new Error(
-                payload.error || `Error HTTP ${res.status} desde API_Central`
-            );
+        try {
+            const res = await fetch(url, {
+                ...options,
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(options.headers || {})
+                },
+                signal: controller.signal
+            });
+
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok || payload.ok === false) {
+                throw new Error(
+                    payload.error || `Error HTTP ${res.status} desde API_Central`
+                );
+            }
+            return payload;
+        } catch (err) {
+            lastErr = err.name === "AbortError"
+                ? new Error("Tiempo de espera agotado al conectar con API_Central.")
+                : err;
+            if (attempt < retries) {
+                await new Promise((r) => setTimeout(r, 250));
+            }
+        } finally {
+            clearTimeout(timeoutId);
         }
-        return payload;
-    } catch (err) {
-        if (err.name === "AbortError") {
-            throw new Error("Tiempo de espera agotado al conectar con API_Central.");
-        }
-        throw err;
-    } finally {
-        clearTimeout(timeoutId);
     }
+
+    throw lastErr;
 }
 
 app.get("/api/ws", async (req, res) => {
     try {
-        const result = await apiCentralRequest("/ws", { method: "GET" });
+        const result = await apiCentralRequest("/ws", { method: "GET" }, 1);
         const estacionesObj = Array.isArray(result.estaciones) ? result.estaciones : [];
         const estaciones = estacionesObj.map((est) => [
             est.id,
@@ -96,7 +104,7 @@ app.post("/api/command", async (req, res) => {
     try {
         if (accion === "DELETE" && partes.length === 2) {
             const wsId = encodeURIComponent(partes[1]);
-            await apiCentralRequest(`/ws/${wsId}`, { method: "DELETE" });
+            await apiCentralRequest(`/ws/${wsId}`, { method: "DELETE" }, 1);
             return res.json({ ok: true, sent: command });
         }
 
@@ -105,7 +113,7 @@ app.post("/api/command", async (req, res) => {
             await apiCentralRequest(`/ws/${wsId}/status`, {
                 method: "PATCH",
                 body: JSON.stringify({ status: "AVAILABLE" })
-            });
+            }, 1);
             return res.json({ ok: true, sent: command });
         }
 
@@ -115,7 +123,7 @@ app.post("/api/command", async (req, res) => {
             await apiCentralRequest(`/ws/${wsId}/status`, {
                 method: "PATCH",
                 body: JSON.stringify({ status: estadoObjetivo })
-            });
+            }, 1);
             return res.json({ ok: true, sent: command });
         }
 
@@ -127,7 +135,8 @@ app.post("/api/command", async (req, res) => {
         const isNetworkError =
             err.message.includes("fetch failed") ||
             err.message.includes("Tiempo de espera") ||
-            err.message.includes("ECONNREFUSED");
+            err.message.includes("ECONNREFUSED") ||
+            err.message.includes("503");
 
         res.status(isNetworkError ? 503 : 400).json({
             ok: false,

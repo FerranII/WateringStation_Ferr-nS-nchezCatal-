@@ -235,11 +235,14 @@
         const POS_VOLUME = 2;
         const POS_STATUS = 3;
 
+        const MAX_FALLOS_DESCONEXION = 3;
+
         let selectedWsId = null;
         let wateringBlink = true;
         let isConnected = null;
         let ultimoErrorCentral = null;
         let refrescoEnCurso = false;
+        let fallosConsecutivos = 0;
         const ERROR_CENTRAL_MSG = "¡ERROR: No es posible conectarse con WM_Central!";
 
         const cuerpoTabla = document.getElementById("cuerpoTabla");
@@ -269,6 +272,13 @@
                 appendKafkaLog(ERROR_CENTRAL_MSG, true);
                 isConnected = false;
                 ultimoErrorCentral = ERROR_CENTRAL_MSG;
+            }
+        }
+
+        function registrarFalloRefresco() {
+            fallosConsecutivos += 1;
+            if (fallosConsecutivos >= MAX_FALLOS_DESCONEXION) {
+                marcarDesconexionCentral();
             }
         }
 
@@ -365,13 +375,14 @@
                 const payload = await res.json();
 
                 if (!payload.ok || payload.connected === false || !payload.data) {
-                    marcarDesconexionCentral();
+                    registrarFalloRefresco();
                     return;
                 }
 
                 if (isConnected === false) {
                     appendKafkaLog("[INFO] Conexión restablecida con WM_Central.");
                 }
+                fallosConsecutivos = 0;
                 estadoConexion.textContent = "Conectado";
                 estadoConexion.style.backgroundColor = "#1b7e2e";
                 isConnected = true;
@@ -439,7 +450,7 @@
                     appendKafkaLog(log);
                 }
             } catch (err) {
-                marcarDesconexionCentral();
+                registrarFalloRefresco();
             } finally {
                 refrescoEnCurso = false;
             }
@@ -452,7 +463,7 @@
 
         appendKafkaLog("[INFO] Conectado al panel web. Esperando eventos...");
         refrescarInterfaz();
-        setInterval(refrescarInterfaz, 500);
+        setInterval(refrescarInterfaz, 1000);
     </script>
 </body>
 

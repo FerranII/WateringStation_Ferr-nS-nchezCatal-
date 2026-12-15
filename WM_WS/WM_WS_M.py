@@ -58,12 +58,12 @@ def check_engine(client_engine, client_central):
             msg = "Health-Check"
             
             send(msg, client_engine)
-            print(f"[MONITOR] Enviado al Engine: {msg}")
+            print(f"Enviado al Engine: {msg}")
             msg_length = client_engine.recv(HEADER).decode(FORMAT)
             if msg_length:
                 msg_length = int(msg_length.strip())
                 msg_engine = client_engine.recv(msg_length).decode(FORMAT)
-                print(f"[MONITOR] Datos recibidos del Engine: {msg_engine}")
+                print(f"Datos recibidos del Engine: {msg_engine}")
                 
                 trama_Health_Central = None
                 partes = msg_engine.split("#")
@@ -75,7 +75,7 @@ def check_engine(client_engine, client_central):
             time.sleep(1.0)
             
     except Exception as e:
-        print(f"[MONITOR ERROR] Conexión interrumpida con el Engine o Central: {e}")
+        print(f"[ERROR] Conexión interrumpida con el Engine o Central: {e}")
         try:
             trama_Averia_Central = f"STATUS_ENGINE#{ID_ESTACION}#LEAK"
             send(trama_Averia_Central, client_central)
@@ -99,7 +99,7 @@ def handle_central(client_engine, client_central):
             else:
                 break
     except Exception as e:
-        print(f"[MONITOR] Conexión cerrada con la Central: {e}")
+        print(f"Conexión cerrada con la Central: {e}")
     
 ########## MAIN ##########
 #Formato: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> 
@@ -178,7 +178,7 @@ if  (len(sys.argv) == 6):
             tecla = input()
             if tecla.strip().lower() == 'k': break
     except Exception as e:
-        print(f"[MONITOR] Error en la entrada: {e}")
+        print(f"Error en la entrada: {e}")
     finally:
         client_central.close()
         client_engine.close()
