@@ -178,6 +178,7 @@ def send_kafka(tipo_evento, id_estacion, estado, ubicacion=""):
 
 
 def start():
+    global NUMERO_CLIENTES
     server.listen()
     print(f"[LISTENING] Servidor backend a la escucha en {SERVER}:{PORT}")
     while True:
@@ -199,6 +200,7 @@ def start():
 
 
 def handle_client(conn, addr):
+    global NUMERO_CLIENTES
     connected = True
     id_registro = None
     print(f"[NUEVA CONEXION] {addr} connected.")
