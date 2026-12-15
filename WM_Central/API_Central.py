@@ -1,70 +1,88 @@
+import json
 import os
-import shutil
-import sqlite3
+import socket
 from flask import Flask, jsonify, request
+
 app = Flask(__name__)
 
+HEADER = 64
+FORMAT = "utf-8"
+WM_CENTRAL_HOST = os.environ.get("WM_CENTRAL_HOST", "localhost")
+WM_CENTRAL_PORT = int(os.environ.get("WM_CENTRAL_PORT", 5050))
 ESTADOS_VALIDOS = ["AVAILABLE", "WATERING", "LEAK", "OUT_OF_SERVICE", "OFFLINE"]
 
-############# BASE DE DATOS ###############################
-if os.path.exists("/data"):
-    DB_PATH = "/data/Central_BD.db"
-    if not os.path.exists(DB_PATH) and os.path.exists("Central_BD.db"): shutil.copy("Central_BD.db", DB_PATH)
-else:
-    DB_PATH = "Central_BD.db"
+####Socket con Central#######
+def enviar_central(comando):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5.0)
+        sock.connect((WM_CENTRAL_HOST, WM_CENTRAL_PORT))
 
-def get_db_connection():
-    conn = sqlite3.connect(DB_PATH, timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+        mensaje = comando.encode(FORMAT)
+        longitud = str(len(mensaje)).encode(FORMAT)
+        longitud += b" " * (HEADER - len(longitud))
+        sock.sendall(longitud)
+        sock.sendall(mensaje)
 
-###########REQUESTS HTTP##########
+        raw_len = sock.recv(HEADER)
+        if not raw_len:
+            return None
+        msg_len = int(raw_len.decode(FORMAT).strip())
+        chunks = []
+        recibido = 0
+        while recibido < msg_len:
+            parte = sock.recv(min(msg_len - recibido, 4096))
+            if not parte:
+                break
+            chunks.append(parte)
+            recibido += len(parte)
+        return b"".join(chunks).decode(FORMAT)
+
+
+def obtener_resumen_central():
+    respuesta = enviar_central("GET_ALL_WS")
+    if not respuesta:
+        raise RuntimeError("Respuesta vacía de WM_Central")
+    datos = json.loads(respuesta)
+    filas = datos.get("estaciones") or []
+    estaciones = [
+        {
+            "id": f[0],
+            "location": f[1],
+            "volume": f[2],
+            "status": f[3],
+        }
+        for f in filas
+    ]
+    return {
+        "estaciones": estaciones,
+        "logs_kafka": datos.get("logs_kafka") or [],
+    }
+
+
+##################API REST##########
 @app.route("/ws", methods=["GET"])
 def listar_estaciones():
     try:
-        with get_db_connection() as conn:
-            filas = conn.execute(
-                "SELECT ID, Location, Volume, Status FROM WS ORDER BY ID ASC"
-            ).fetchall()
-
-        estaciones = [
-            {
-                "id": f["ID"],
-                "location": f["Location"],
-                "volume": f["Volume"],
-                "status": f["Status"],
-            }
-            for f in filas
-        ]
-        return jsonify({"ok": True, "estaciones": estaciones}), 200
-    except sqlite3.Error as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+        resumen = obtener_resumen_central()
+        return jsonify({
+            "ok": True,
+            "estaciones": resumen["estaciones"],
+            "logs_kafka": resumen["logs_kafka"],
+        }), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"No se pudo obtener estaciones desde WM_Central: {e}"}), 503
 
 
 @app.route("/ws/<ws_id>", methods=["GET"])
 def obtener_estacion(ws_id):
     try:
-        with get_db_connection() as conn:
-            fila = conn.execute(
-                "SELECT ID, Location, Volume, Status FROM WS WHERE ID = ?",
-                (ws_id,),
-            ).fetchone()
-
-        if not fila:
-            return jsonify({"ok": False, "error": "Estación no encontrada"}), 404
-
-        return jsonify({
-            "ok": True,
-            "estacion": {
-                "id": fila["ID"],
-                "location": fila["Location"],
-                "volume": fila["Volume"],
-                "status": fila["Status"],
-            },
-        }), 200
-    except sqlite3.Error as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+        resumen = obtener_resumen_central()
+        for est in resumen["estaciones"]:
+            if est["id"] == ws_id:
+                return jsonify({"ok": True, "estacion": est}), 200
+        return jsonify({"ok": False, "error": "Estación no encontrada"}), 404
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"No se pudo consultar WM_Central: {e}"}), 503
 
 
 @app.route("/ws/<ws_id>/status", methods=["PATCH"])
@@ -75,34 +93,52 @@ def cambiar_estado(ws_id):
         return jsonify({"ok": False, "error": "Estado no válido"}), 400
 
     try:
-        with get_db_connection() as conn:
-            cur = conn.execute(
-                "UPDATE WS SET Status = ? WHERE ID = ?",
-                (nuevo_estado, ws_id),
-            )
-            conn.commit()
-            if cur.rowcount == 0:
-                return jsonify({"ok": False, "error": "Estación no encontrada"}), 404
-
+        if nuevo_estado == "AVAILABLE":
+            enviar_central(f"ACTIVATE#{ws_id}")
+        elif nuevo_estado == "WATERING":
+            enviar_central(f"SOLENOID#{ws_id}#OPEN")
+        elif nuevo_estado == "OUT_OF_SERVICE":
+            enviar_central(f"SOLENOID#{ws_id}#CLOSE")
         return jsonify({"ok": True, "id": ws_id, "status": nuevo_estado}), 200
-    except sqlite3.Error as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
 
 
 @app.route("/ws/<ws_id>", methods=["DELETE"])
 def borrar_estacion(ws_id):
     try:
-        with get_db_connection() as conn:
-            cur = conn.execute("DELETE FROM WS WHERE ID = ?", (ws_id,))
-            conn.commit()
-            if cur.rowcount == 0:
-                return jsonify({"ok": False, "error": "Estación no encontrada"}), 404
+        enviar_central(f"DELETE#{ws_id}")
+        return jsonify({"ok": True, "message": "Comando de eliminación enviado a WM_Central"}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
 
-        return jsonify({"ok": True, "message": "Estación eliminada"}), 200
-    except sqlite3.Error as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
 
+@app.route("/ws/<ws_id>/weather-alert", methods=["POST"])
+@app.route("/weather/alert", methods=["POST"])
+def recibir_alerta_clima(ws_id=None):
+    data = request.get_json(silent=True) or {}
+    estacion_id = ws_id or data.get("ws_id")
+    alerta = bool(data.get("alert"))
+    motivo = data.get("reason", "")
+    ciudad = data.get("location", "")
+
+    if not estacion_id:
+        return jsonify({"ok": False, "error": "Falta ws_id"}), 400
+
+    try:
+        # Si hay alerta climática, cerramos/paramos; si se cancela, reactivamos a AVAILABLE
+        comando = f"SOLENOID#{estacion_id}#CLOSE" if alerta else f"ACTIVATE#{estacion_id}"
+        enviar_central(comando)
+        return jsonify({
+            "ok": True,
+            "ws_id": estacion_id,
+            "location": ciudad,
+            "alert": alerta,
+            "reason": motivo,
+        }), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Error enviando alerta a WM_Central: {e}"}), 503
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5001))
+    port = int(os.environ.get("PORT", 5051))
     app.run(host="0.0.0.0", port=port)
