@@ -277,6 +277,7 @@ def handle_client(conn, addr):
             elif "SOLENOID" in msg or "ACTIVATE" in msg or "DELETE" in msg:
                 print(f"[COMANDO UI] Recibido desde panel local: {msg}")
                 partes = msg.split('#')
+                respuesta = "STATUS#OK#Comando ejecutado"
                 if partes[0] == "SOLENOID" and len(partes) == 3:
                     ws_id, accion = partes[1], partes[2]
                     with LOCK_MONITORES:
@@ -287,10 +288,15 @@ def handle_client(conn, addr):
                             actualizar_estado_WS(ws_id, "WATERING")
                         elif accion == "CLOSE":
                             actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
+                    else:
+                        respuesta = f"STATUS#ERROR#La estacion {ws_id} no esta conectada"
                 elif partes[0] == "ACTIVATE" and len(partes) == 2:
                     actualizar_estado_WS(partes[1], "AVAILABLE")
                 elif partes[0] == "DELETE" and len(partes) == 2:
                     delete_WS(partes[1])
+                else:
+                    respuesta = "STATUS#ERROR#Trama incorrecta"
+                send(respuesta, conn)
 
             elif "GET_ALL_WS" in msg:
                 estaciones = obtener_todas_WS()

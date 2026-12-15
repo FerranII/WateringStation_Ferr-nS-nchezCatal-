@@ -57,6 +57,13 @@ def enviar_central(comando, reintentos_timeout=0):
     raise ultimo_error
 
 
+def enviar_orden(comando):
+    respuesta = enviar_central(comando)
+    if not respuesta or not respuesta.startswith("STATUS#OK"):
+        motivo = respuesta.split("#")[-1] if respuesta else "respuesta vacía"
+        raise RuntimeError(motivo)
+
+
 def obtener_resumen_central():
     respuesta = enviar_central("GET_ALL_WS", reintentos_timeout=1)
     if not respuesta:
@@ -113,11 +120,11 @@ def cambiar_estado(ws_id):
 
     try:
         if nuevo_estado == "AVAILABLE":
-            enviar_central(f"ACTIVATE#{ws_id}")
+            enviar_orden(f"ACTIVATE#{ws_id}")
         elif nuevo_estado == "WATERING":
-            enviar_central(f"SOLENOID#{ws_id}#OPEN")
+            enviar_orden(f"SOLENOID#{ws_id}#OPEN")
         elif nuevo_estado == "OUT_OF_SERVICE":
-            enviar_central(f"SOLENOID#{ws_id}#CLOSE")
+            enviar_orden(f"SOLENOID#{ws_id}#CLOSE")
         return jsonify({"ok": True, "id": ws_id, "status": nuevo_estado}), 200
     except Exception as e:
         return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
@@ -126,7 +133,7 @@ def cambiar_estado(ws_id):
 @app.route("/ws/<ws_id>", methods=["DELETE"])
 def borrar_estacion(ws_id):
     try:
-        enviar_central(f"DELETE#{ws_id}")
+        enviar_orden(f"DELETE#{ws_id}")
         return jsonify({"ok": True, "message": "Comando de eliminación enviado a WM_Central"}), 200
     except Exception as e:
         return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
@@ -147,7 +154,7 @@ def recibir_alerta_clima(ws_id=None):
     try:
         # Si hay alerta climática, cerramos/paramos; si se cancela, reactivamos a AVAILABLE
         comando = f"SOLENOID#{estacion_id}#CLOSE" if alerta else f"ACTIVATE#{estacion_id}"
-        enviar_central(comando)
+        enviar_orden(comando)
         return jsonify({
             "ok": True,
             "ws_id": estacion_id,
