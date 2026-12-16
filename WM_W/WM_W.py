@@ -9,8 +9,7 @@ INTERVALO = 4.0
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ARCHIVO_CIUDADES = os.path.join(BASE_DIR, "ws_locations.json")
 
-
-#### JSON #########
+####JSON#########
 def inicializar_archivo(ruta, ciudades, lock):
     if not os.path.exists(ruta):
         try:
@@ -23,7 +22,7 @@ def inicializar_archivo(ruta, ciudades, lock):
     cargar_ciudades(ruta, ciudades, lock)
 
 
-def cargar_ciudades(ruta, ciudades, lock):
+def cargar_ciudades(ruta, ciudades, lock): #Leemos JSON y actualizamos ciudades
     if not os.path.exists(ruta):
         inicializar_archivo(ruta, ciudades, lock)
         return
@@ -36,7 +35,7 @@ def cargar_ciudades(ruta, ciudades, lock):
         formato = {
             str(k).strip(): str(v).strip()
             for k, v in datos.items()
-            if str(k).strip() and str(v).strip()
+            if isinstance(v, str) and str(k).strip().upper().startswith("WS") and v.strip()
         }
         with lock:
             ciudades.clear()
@@ -46,7 +45,7 @@ def cargar_ciudades(ruta, ciudades, lock):
         print(f"Error al leer '{ruta}': {e}")
 
 
-def guardar_ciudades(ruta, ciudades, lock):
+def guardar_ciudades(ruta, ciudades, lock): #Guardamos en JSON
     try:
         with lock:
             copia = dict(ciudades)
@@ -55,70 +54,7 @@ def guardar_ciudades(ruta, ciudades, lock):
     except Exception as e:
         print(f"Error al guardar '{ruta}': {e}")
 
-
-def sincronizar_estaciones_get(ruta_archivo, config, ciudades, lock):
-    with lock:
-        base_url = config["api_central_url"].rstrip("/")
-
-    for ruta in ("/ws", "/stations"):
-        url = f"{base_url}{ruta}"
-        try:
-            resp = requests.get(url, timeout=6)
-            if resp.status_code == 404:
-                continue
-            if resp.status_code != 200:
-                print(f"[GET ESTACIONES] Respuesta {resp.status_code} en {url}. Se mantienen las ciudades actuales.")
-                return
-
-            data = resp.json()
-            # Soporta tanto lista de dicts/strings como dict {"WS-01": "Ciudad"}
-            nuevas = {}
-            if isinstance(data, dict):
-                raw_items = data.get("stations") if isinstance(data.get("stations"), (dict, list)) else data
-                if isinstance(raw_items, dict):
-                    for k, v in raw_items.items():
-                        ws_id = str(k).strip()
-                        if ws_id:
-                            ciudad = v.get("location") or v.get("ciudad") if isinstance(v, dict) else v
-                            nuevas[ws_id] = str(ciudad).strip() if ciudad else ciudades.get(ws_id, "")
-                elif isinstance(raw_items, list):
-                    for item in raw_items:
-                        if isinstance(item, dict):
-                            ws_id = str(item.get("id") or item.get("ws_id") or "").strip()
-                            ciudad = str(item.get("location") or item.get("ciudad") or "").strip()
-                            if ws_id:
-                                nuevas[ws_id] = ciudad or ciudades.get(ws_id, "")
-            elif isinstance(data, list):
-                for item in data:
-                    if isinstance(item, dict):
-                        ws_id = str(item.get("id") or item.get("ws_id") or "").strip()
-                        ciudad = str(item.get("location") or item.get("ciudad") or "").strip()
-                        if ws_id:
-                            nuevas[ws_id] = ciudad or ciudades.get(ws_id, "")
-
-            if nuevas:
-                with lock:
-                    for ws_id, ciudad in nuevas.items():
-                        if ciudad:
-                            ciudades[ws_id] = ciudad
-                        elif ws_id not in ciudades:
-                            ciudades[ws_id] = ""
-                guardar_ciudades(ruta_archivo, ciudades, lock)
-                print(f"[GET ESTACIONES] Sincronizadas {len(nuevas)} estaciones desde {url}.")
-            else:
-                print(f"[GET ESTACIONES] {url} respondió sin estaciones nuevas.")
-            return
-        except requests.RequestException as e:
-            print(f"[GET ESTACIONES] No se pudo consultar {url}: {e}")
-            return
-        except ValueError:
-            print(f"[GET ESTACIONES] Respuesta no JSON en {url}.")
-            return
-
-    print(f"[GET ESTACIONES] Ningún endpoint GET (/ws, /stations) disponible en {base_url}. Continuando con locales.")
-
-
-######## CLIMA ##################
+########CLIMA##################
 def is_alerta(datos):
     temp = (datos.get("main") or {}).get("temp")
     mensaje = []
@@ -132,14 +68,12 @@ def is_alerta(datos):
             mensaje.append(f"lluvia ({cond.get('description') or cond.get('main')})")
             break
 
-    if mensaje:
-        return True, ", ".join(mensaje)
+    if mensaje: return True, ", ".join(mensaje)
     return False, f"clima favorable ({temp} ºC)"
 
-
 def consultar_clima(api_key, ciudad):
-    if not api_key or not ciudad:
-        return None, "API_KEY o ciudad no configurada"
+    if not api_key:
+        return None, "API_KEY de OpenWeather no configurada"
     try:
         resp = requests.get(
             WEATHER_URL,
@@ -151,6 +85,15 @@ def consultar_clima(api_key, ciudad):
         return is_alerta(resp.json())
     except requests.RequestException:
         return None, "Imposible acceder al clima. Conexión con OpenWeather no disponible"
+
+ultimos_avisos = {}
+
+
+def avisar(ws_id, mensaje):
+    """Escribe el error de una WS solo cuando cambia, para no tapar el menú."""
+    if ultimos_avisos.get(ws_id) != mensaje:
+        ultimos_avisos[ws_id] = mensaje
+        print(f"\n{ws_id}: {mensaje}")
 
 
 def enviar_alerta(config, lock, ws_id, alerta, ciudad, motivo):
@@ -170,15 +113,17 @@ def enviar_alerta(config, lock, ws_id, alerta, ciudad, motivo):
             if resp.status_code in (200, 201, 204):
                 tipo = "ALERTA" if alerta else "CANCELACIÓN"
                 print(f"[{tipo}] {ws_id} ({ciudad}): {motivo}")
-                return
+                ultimos_avisos.pop(ws_id, None)
+                return True
             if resp.status_code != 404:
-                print(f"Error de API_Central ({resp.status_code}) en {url}: {resp.text}")
-                return
+                avisar(ws_id, f"Error de API_Central ({resp.status_code}): {resp.text.strip()}")
+                return False
         except requests.RequestException as e:
-            print(f"No se pudo conectar con API_Central ({url}): {e}")
-            return
+            avisar(ws_id, f"No se pudo conectar con API_Central ({url})")
+            return False
 
-    print(f"Ningún endpoint de alerta respondió correctamente en {base_url}.")
+    avisar(ws_id, f"Ningún endpoint de alerta respondió correctamente en {base_url}.")
+    return False
 
 
 def bucle_clima(config, ciudades, estados_alerta, lock, stop_event, pause_event):
@@ -197,17 +142,18 @@ def bucle_clima(config, ciudades, estados_alerta, lock, stop_event, pause_event)
 
             alerta, detalle = consultar_clima(api_key, ciudad)
             if alerta is None:
-                print(f"{ws_id} ({ciudad}): {detalle}")
+                avisar(ws_id, f"({ciudad}) {detalle}")
                 continue
 
             with lock:
                 anterior = estados_alerta.get(ws_id)
                 cambio = anterior is not alerta
-                if cambio:
-                    estados_alerta[ws_id] = alerta
 
             if cambio and (alerta or anterior is True):
-                enviar_alerta(config, lock, ws_id, alerta, ciudad, detalle)
+                if not enviar_alerta(config, lock, ws_id, alerta, ciudad, detalle):
+                    continue  # no se guarda el estado: se reintenta en la siguiente vuelta
+            with lock:
+                estados_alerta[ws_id] = alerta
 
         stop_event.wait(INTERVALO)
 
@@ -216,7 +162,6 @@ def mostrar_menu(pause_event):
     estado = "PAUSADO" if pause_event.is_set() else "ACTIVO"
     print(f"\n--- CONTROL METEOROLÓGICO [{estado}] ---")
     print("1. Insertar/modificar ciudad de WS")
-    print("2. Consultar estaciones (GET)")
     print("3. Recargar ciudades desde archivo")
     print("4. Cambiar API_KEY de OpenWeather o URL de API_Central")
     print("k. Pausar / reanudar consultas")
@@ -226,10 +171,7 @@ def mostrar_menu(pause_event):
 def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause_event):
     while not stop_event.is_set():
         mostrar_menu(pause_event)
-        try:
-            op = input("Opción: ").strip()
-        except EOFError:
-            continue
+        op = input("Opción: ").strip()
         op_low = op.lower()
 
         if op == "1":
@@ -243,9 +185,6 @@ def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause
                 print(f"{ws_id} -> '{ciudad}' actualizada en caliente.")
             else:
                 print("ID y ciudad obligatorios.")
-
-        elif op == "2":
-            sincronizar_estaciones_get(ruta_archivo, config, ciudades, lock)
 
         elif op == "3":
             cargar_ciudades(ruta_archivo, ciudades, lock)
@@ -303,7 +242,6 @@ def main():
     pause_event = threading.Event()
 
     inicializar_archivo(ruta_archivo, ciudades, lock)
-    sincronizar_estaciones_get(ruta_archivo, config, ciudades, lock)
 
     hilo = threading.Thread(
         target=bucle_clima,
@@ -318,7 +256,6 @@ def main():
         print("\nInterrumpido.")
         pause_event.clear()
         stop_event.set()
-
 
 if __name__ == "__main__":
     main()
