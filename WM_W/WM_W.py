@@ -162,8 +162,8 @@ def mostrar_menu(pause_event):
     estado = "PAUSADO" if pause_event.is_set() else "ACTIVO"
     print(f"\n--- CONTROL METEOROLÓGICO [{estado}] ---")
     print("1. Insertar/modificar ciudad de WS")
-    print("3. Recargar ciudades desde archivo")
-    print("4. Cambiar API_KEY de OpenWeather o URL de API_Central")
+    print("2. Recargar ciudades")
+    print("3. Cambiar API_KEY de OpenWeather o URL de API_Central")
     print("k. Pausar / reanudar consultas")
     print("q. Salir")
 
@@ -186,12 +186,12 @@ def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause
             else:
                 print("ID y ciudad obligatorios.")
 
-        elif op == "3":
+        elif op == "2":
             cargar_ciudades(ruta_archivo, ciudades, lock)
             with lock:
                 estados_alerta.clear()
 
-        elif op == "4":
+        elif op == "3":
             nueva_key = input("Nueva API_KEY (Enter para mantener): ").strip()
             nueva_url = input("Nueva URL API_Central (Enter para mantener): ").strip()
             with lock:

@@ -196,6 +196,7 @@
         <button class="action-btn" id="btnBlockWS" type="button">Block WS</button>
         <button class="action-btn" id="btnActivateWS" type="button">Activate WS</button>
         <button class="action-btn" id="btnDeleteWS" type="button">Delete WS</button>
+        <button class="action-btn" id="btnRevokeWS" type="button">Revoke keys</button>
         <span class="estado-conexion" id="estadoConexion">Conectando...</span>
     </div>
 
@@ -356,6 +357,11 @@
         document.getElementById("btnDeleteWS").addEventListener("click", (e) => {
             e.stopPropagation();
             enviarComando("DELETE#");
+        });
+
+        document.getElementById("btnRevokeWS").addEventListener("click", (e) => {
+            e.stopPropagation();
+            enviarComando("REVOKE#");
         });
 
         document.addEventListener("click", (e) => {

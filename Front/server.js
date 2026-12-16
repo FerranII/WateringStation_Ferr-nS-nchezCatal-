@@ -111,6 +111,12 @@ app.post("/api/command", async (req, res) => {
             return res.json({ ok: true, sent: command });
         }
 
+        if (accion === "REVOKE" && partes.length === 2) {
+            const wsId = encodeURIComponent(partes[1]);
+            await apiCentralRequest(`/ws/${wsId}/revoke`, { method: "POST" }, 0);
+            return res.json({ ok: true, sent: command });
+        }
+
         if (accion === "ACTIVATE" && partes.length === 2) {
             const wsId = encodeURIComponent(partes[1]);
             await apiCentralRequest(`/ws/${wsId}/status`, {

@@ -61,6 +61,9 @@ def handle_client(conn, addr):
             msg = conn.recv(msg_length).decode(FORMAT)
             if msg == FIN:
                 connected = False
+            elif msg.startswith("AVISO#"):
+                print(msg.split('#', 1)[1])
+                continue
             elif "REGISTRO" in msg:
                 partes = msg.split('#')
                 if(len(partes) == 2):

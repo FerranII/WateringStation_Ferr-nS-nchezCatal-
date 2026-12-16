@@ -94,6 +94,24 @@ def error_cifrado(conn, ws_id, addr):
     send("ERROR#CIFRADO", conn)
 
 
+def aplicar_clima(ws_id, alerta):
+    """Weather repite el estado en cada consulta: solo se actúa cuando cambia."""
+    if alerta == (ws_id in alertas_clima):
+        return
+    datos = obtener_WS(ws_id)
+    estado = datos[POS_STATUS] if datos else None
+    if alerta:
+        alertas_clima.add(ws_id)
+        send_kafka("ALERTA_CLIMA", ws_id, estado or "OFFLINE")
+        if estado == "AVAILABLE":  # un riego en curso termina con normalidad
+            actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
+    else:
+        alertas_clima.discard(ws_id)
+        send_kafka("FIN_ALERTA_CLIMA", ws_id, estado or "OFFLINE")
+        if estado == "OUT_OF_SERVICE" and ws_id in clientes_monitores:
+            actualizar_estado_WS(ws_id, "AVAILABLE")
+
+
 def send(msg, client):
     try:
         message = msg.encode(FORMAT)
@@ -176,9 +194,14 @@ def actualizar_volumen_WS(ID, volume):
         print(f"[DB ERROR] No se pudo actualizar el volumen: {e}")
 
 
+alertas_clima = set()  # WS con alerta meteorológica activa
+
+
 def actualizar_estado_WS(ID, Status):
     if Status not in ESTADOS_VALIDOS:
         return
+    if Status == "AVAILABLE" and ID in alertas_clima:
+        Status = "OUT_OF_SERVICE"  # con alerta no puede quedar disponible
     try:
         with get_db_connection() as conexion:
             cursor = conexion.cursor()
