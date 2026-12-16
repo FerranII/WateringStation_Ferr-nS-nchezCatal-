@@ -4,6 +4,9 @@ import sys
 import time
 import threading
 import requests
+import base64
+import ssl
+from cifrado import cifrar, descifrar
 import getpass
 from urllib.parse import urlparse
 
@@ -20,6 +23,29 @@ def send(msg, client):
     send_length += b' ' * (HEADER - len(send_length))
     client.send(send_length)
     client.send(message)
+def obtener_clave(ip, puerto, ws_id, token):
+    """Se autentica en la Central por TLS y devuelve la clave de cifrado."""
+    ruta = os.environ.get("CENTRAL_CERT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "central.crt"))
+    contexto = ssl.create_default_context(cafile=ruta)  # solo se confia en el certificado de la Central
+    with socket.create_connection((ip, puerto), timeout=10) as s:
+        with contexto.wrap_socket(s, server_hostname="wm-central") as seguro:
+            send(f"AUTH#{ws_id}#{token}", seguro)
+            etiqueta, valor = recv_msg(seguro).split("#", 1)
+    if etiqueta != "KEY":
+        raise PermissionError(valor)
+    return base64.b64decode(valor)
+
+def send_central(msg, client):
+    send(cifrar(msg, CLAVE, ID_ESTACION, "WS>C"), client)
+
+def descifrar_central(trama):
+    if trama == "ERROR#CIFRADO":
+        raise ValueError("Mensajes con WM_Central no comprensibles (la Central rechaza la clave)")
+    try:
+        return descifrar(trama, CLAVE, "C>WS")
+    except Exception:
+        raise ValueError("Mensajes con WM_Central no comprensibles")
+
 def recv_msg(client):
     msg_length = client.recv(HEADER).decode(FORMAT)
     if msg_length:
@@ -70,14 +96,14 @@ def check_engine(client_engine, client_central):
                     datos_engine = "#".join(partes[1:])
                     trama_Health_Central = f"STATUS_ENGINE#{ID_ESTACION}#{datos_engine}"
                 
-                if trama_Health_Central: send(trama_Health_Central, client_central)
+                if trama_Health_Central: send_central(trama_Health_Central, client_central)
             time.sleep(1.0)
             
     except Exception as e:
         print(f"[ERROR] Conexión interrumpida con el Engine o Central: {e}")
         try:
             trama_Averia_Central = f"STATUS_ENGINE#{ID_ESTACION}#LEAK"
-            send(trama_Averia_Central, client_central)
+            send_central(trama_Averia_Central, client_central)
         except:
             pass
             
@@ -90,7 +116,7 @@ def handle_central(client_engine, client_central):
             msg_length = client_central.recv(HEADER).decode(FORMAT)
             if msg_length:
                 msg_length = int(msg_length.strip())
-                msg_central = client_central.recv(msg_length).decode(FORMAT)
+                msg_central = descifrar_central(client_central.recv(msg_length).decode(FORMAT))
                 
                 if "SOLENOID" in msg_central:
                     print("recibido desde central")
@@ -98,7 +124,7 @@ def handle_central(client_engine, client_central):
             else:
                 break
     except Exception as e:
-        print(f"Conexión cerrada con la Central: {e}")
+        print(f"[ERROR] {e}. Reinicia el Monitor para volver a autenticarte.")
     
 ########## MAIN ##########
 #Formato: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> 
@@ -116,15 +142,22 @@ if  (len(sys.argv) == 6):
 
     print(f"[INFO] Estación '{ID_ESTACION}' autenticada en WM_Registry.")
 
+    try:
+        CLAVE = obtener_clave(IP_CENTRAL, PORT_CENTRAL, ID_ESTACION, TOKEN)
+        print("[INFO] Autenticada en WM_Central, clave de cifrado recibida.")
+    except Exception as e:
+        print(f"[ERROR CRÍTICO] No se pudo autenticar en WM_Central: {e}")
+        sys.exit(1)
+
     try: #Central
         ADDR_CENTRAL = (IP_CENTRAL, PORT_CENTRAL)
         client_central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         client_central.connect(ADDR_CENTRAL)
         
         tramaRegistroCentral = f"REGISTRO_M#{ID_ESTACION}#{UBICACION}"
-        send(tramaRegistroCentral, client_central)
+        send_central(tramaRegistroCentral, client_central)
         
-        respuestaCentral = recv_msg(client_central)
+        respuestaCentral = descifrar_central(recv_msg(client_central))
         print("Recibo de la Central: ", respuestaCentral)
         respuestaEsperada = "STATUS#OK#Estacion registrada correctamente"
 
@@ -176,6 +209,9 @@ if  (len(sys.argv) == 6):
         while True:
             tecla = input()
             if tecla.strip().lower() == 'k': break
+            if tecla.strip().lower() == 'c':
+                CLAVE = os.urandom(32)
+                print("[PRUEBA] Clave local alterada.")
     except Exception as e:
         print(f"Error en la entrada: {e}")
     finally:
@@ -183,8 +219,3 @@ if  (len(sys.argv) == 6):
         client_engine.close()
 else:
     print ("Oops!. Parece que algo falló. Necesito estos argumentos: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> ")
-    
-"""
-$env:REGISTRY_URL="https://wmregistry-production-26dab866.up.railway.app"
-$env:REGISTRY_API_KEY="clave_api_registry_segura_2026_123456"
-"""
