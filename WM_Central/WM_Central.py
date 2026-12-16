@@ -94,22 +94,92 @@ def error_cifrado(conn, ws_id, addr):
     send("ERROR#CIFRADO", conn)
 
 
-def aplicar_clima(ws_id, alerta):
-    """Weather repite el estado en cada consulta: solo se actúa cuando cambia."""
-    if alerta == (ws_id in alertas_clima):
-        return
-    datos = obtener_WS(ws_id)
-    estado = datos[POS_STATUS] if datos else None
-    if alerta:
-        alertas_clima.add(ws_id)
-        send_kafka("ALERTA_CLIMA", ws_id, estado or "OFFLINE")
-        if estado == "AVAILABLE":  # un riego en curso termina con normalidad
-            actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
-    else:
-        alertas_clima.discard(ws_id)
-        send_kafka("FIN_ALERTA_CLIMA", ws_id, estado or "OFFLINE")
-        if estado == "OUT_OF_SERVICE" and ws_id in clientes_monitores:
+LOCK_CLIMA = threading.RLock()
+alertas_clima = {}        # WS con alerta meteorologica activa -> motivo
+parada_por_clima = set()  # WS que la alerta ha dejado (o va a dejar) fuera de servicio
+
+
+def registrar_evento(texto):
+    """Linea para el log de Central y para el Front."""
+    linea = f"[{time.strftime('%H:%M:%S')}] {texto}"
+    print(linea, flush=True)
+    with LOCK_MONITORES:
+        historial_kafka.append(linea)
+        if len(historial_kafka) > 50:
+            historial_kafka.pop(0)
+
+
+def cerrar_valvula(ws_id):
+    with LOCK_MONITORES:
+        conn_ws = clientes_monitores.get(ws_id)
+    if conn_ws and ws_id in claves_ws:
+        send_ws("SOLENOID#CLOSE", conn_ws, ws_id)
+
+
+def aplicar_clima(ws_id, alerta, motivo):
+    """Weather repite el estado en cada consulta: solo se actua cuando cambia."""
+    with LOCK_CLIMA:
+        datos = obtener_WS(ws_id)
+        if not datos:
+            return f"STATUS#ERROR#La estacion {ws_id} no existe"
+        estado = datos[POS_STATUS]
+        activa = ws_id in alertas_clima
+        if alerta:
+            alertas_clima[ws_id] = motivo
+            if activa:
+                return "STATUS#OK#Alerta ya registrada"
+            print(f"[AUDITORIA] {time.strftime('%Y-%m-%d %H:%M:%S')} | WM_W | - | ALERTA_CLIMA | {ws_id}: {motivo}")
+            if estado == "WATERING":
+                # el riego termina con normalidad y despues la WS queda fuera de servicio
+                parada_por_clima.add(ws_id)
+                registrar_evento(f"ALERTA_CLIMA -> Estación {ws_id}: {motivo}. Riego en curso: al terminar pasará a fuera de servicio")
+            else:
+                registrar_evento(f"ALERTA_CLIMA -> Estación {ws_id}: {motivo}")
+                if estado == "AVAILABLE":
+                    parada_por_clima.add(ws_id)
+                    cerrar_valvula(ws_id)
+                    actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
+            return "STATUS#OK#Alerta registrada"
+
+        if not activa:
+            return "STATUS#OK#Sin alerta"
+        del alertas_clima[ws_id]
+        restaurar = ws_id in parada_por_clima
+        parada_por_clima.discard(ws_id)
+        print(f"[AUDITORIA] {time.strftime('%Y-%m-%d %H:%M:%S')} | WM_W | - | FIN_ALERTA_CLIMA | {ws_id}")
+        registrar_evento(f"FIN_ALERTA_CLIMA -> Estación {ws_id}: clima favorable")
+        if restaurar and estado == "OUT_OF_SERVICE" and ws_id in clientes_monitores:
             actualizar_estado_WS(ws_id, "AVAILABLE")
+            registrar_evento(f"Estación {ws_id} restaurada tras la alerta")
+        return "STATUS#OK#Alerta cancelada"
+
+
+def clima_error(ws_id, mensaje):
+    if mensaje:
+        registrar_evento(f"ERROR_CLIMA -> Estación {ws_id}: {mensaje}")
+    else:
+        registrar_evento(f"CLIMA_RESTABLECIDO -> Estación {ws_id}: conexión con OpenWeather restablecida")
+
+
+def revocar_claves(ws_id):
+    """Borra la clave de una WS y la deja fuera de servicio hasta que se reautentique."""
+    with LOCK_MONITORES:
+        conn_ws = clientes_monitores.pop(ws_id, None)
+    if ws_id not in claves_ws:
+        return f"STATUS#ERROR#La estacion {ws_id} no tiene claves activas"
+    if conn_ws:
+        send_ws("REVOCADA", conn_ws, ws_id)
+    with LOCK_MONITORES:
+        claves_ws.pop(ws_id, None)
+    actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
+    send_kafka("CLAVES_REVOCADAS", ws_id, "OUT_OF_SERVICE")
+    if conn_ws:
+        try:
+            conn_ws.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    print(f"[AUDITORIA] {time.strftime('%Y-%m-%d %H:%M:%S')} | {ws_id} | - | CLAVES_REVOCADAS | orden del panel")
+    return "STATUS#OK#Claves revocadas"
 
 
 def send(msg, client):
@@ -194,14 +264,13 @@ def actualizar_volumen_WS(ID, volume):
         print(f"[DB ERROR] No se pudo actualizar el volumen: {e}")
 
 
-alertas_clima = set()  # WS con alerta meteorológica activa
-
-
 def actualizar_estado_WS(ID, Status):
     if Status not in ESTADOS_VALIDOS:
         return
-    if Status == "AVAILABLE" and ID in alertas_clima:
-        Status = "OUT_OF_SERVICE"  # con alerta no puede quedar disponible
+    with LOCK_CLIMA:
+        if Status == "AVAILABLE" and ID in alertas_clima:
+            Status = "OUT_OF_SERVICE"  # con alerta no puede quedar disponible
+            parada_por_clima.add(ID)
     try:
         with get_db_connection() as conexion:
             cursor = conexion.cursor()
@@ -377,7 +446,17 @@ def handle_client(conn, addr):
                         actualizar_estado_WS(id_estacion, "LEAK")
                         send_kafka("ALERTA_LEAK", id_estacion, "LEAK")
 
-            elif "SOLENOID" in msg or "ACTIVATE" in msg or "DELETE" in msg:
+            elif msg.startswith("WEATHER#") or msg.startswith("WEATHER_ERR#"):
+                partes = msg.split("#", 3)
+                if partes[0] == "WEATHER" and len(partes) >= 3 and partes[2] in ("0", "1"):
+                    send(aplicar_clima(partes[1], partes[2] == "1", partes[3] if len(partes) > 3 else ""), conn)
+                elif partes[0] == "WEATHER_ERR" and len(partes) >= 3:
+                    clima_error(partes[1], "#".join(partes[2:]))
+                    send("STATUS#OK#Error registrado", conn)
+                else:
+                    send("STATUS#ERROR#Trama incorrecta", conn)
+
+            elif "SOLENOID" in msg or "ACTIVATE" in msg or "DELETE" in msg or "REVOKE" in msg:
                 print(f"[COMANDO UI] Recibido desde panel local: {msg}")
                 partes = msg.split('#')
                 respuesta = "STATUS#OK#Comando ejecutado"
@@ -385,7 +464,9 @@ def handle_client(conn, addr):
                     ws_id, accion = partes[1], partes[2]
                     with LOCK_MONITORES:
                         conn_ws = clientes_monitores.get(ws_id)
-                    if conn_ws:
+                    if accion == "OPEN" and ws_id in alertas_clima:
+                        respuesta = f"STATUS#ERROR#La estacion {ws_id} tiene una alerta meteorologica activa ({alertas_clima.get(ws_id, '')})"
+                    elif conn_ws:
                         send_ws(f"SOLENOID#{accion}", conn_ws, ws_id)
                         if accion == "OPEN":
                             actualizar_estado_WS(ws_id, "WATERING")
@@ -394,7 +475,26 @@ def handle_client(conn, addr):
                     else:
                         respuesta = f"STATUS#ERROR#La estacion {ws_id} no esta conectada"
                 elif partes[0] == "ACTIVATE" and len(partes) == 2:
-                    actualizar_estado_WS(partes[1], "AVAILABLE")
+                    ws_id = partes[1]
+                    datos = obtener_WS(ws_id)
+                    motivo = alertas_clima.get(ws_id)
+                    if not datos:
+                        respuesta = f"STATUS#ERROR#La estacion {ws_id} no existe"
+                    elif ws_id not in clientes_monitores:
+                        respuesta = f"STATUS#ERROR#La estacion {ws_id} no esta conectada"
+                    elif motivo is not None:
+                        if datos[POS_STATUS] == "WATERING":  # termina el riego y queda fuera de servicio
+                            cerrar_valvula(ws_id)
+                            actualizar_estado_WS(ws_id, "OUT_OF_SERVICE")
+                            respuesta = "STATUS#OK#Riego finalizado. WS fuera de servicio por alerta meteorologica"
+                        else:
+                            respuesta = f"STATUS#ERROR#La estacion {ws_id} no puede activarse: alerta meteorologica activa ({motivo})"
+                    else:
+                        if datos[POS_STATUS] == "WATERING":
+                            cerrar_valvula(ws_id)
+                        actualizar_estado_WS(ws_id, "AVAILABLE")
+                elif partes[0] == "REVOKE" and len(partes) == 2:
+                    respuesta = revocar_claves(partes[1])
                 elif partes[0] == "DELETE" and len(partes) == 2:
                     delete_WS(partes[1])
                 else:
@@ -412,7 +512,9 @@ def handle_client(conn, addr):
                     if est[POS_STATUS] in conteo:
                         conteo[est[POS_STATUS]] += 1
 
-                resumen = {**conteo, "estaciones": estaciones, "logs_kafka": logs_actuales}
+                with LOCK_CLIMA:
+                    alertas = dict(alertas_clima)
+                resumen = {**conteo, "estaciones": estaciones, "logs_kafka": logs_actuales, "alertas": alertas}
                 send(json.dumps(resumen), conn)
 
             elif msg.startswith("LIST_WS"):
@@ -433,8 +535,15 @@ def handle_client(conn, addr):
                         send(f"[{ws_id}] Riego DENEGADO: la estación no existe", conn)
                     elif not conn_ws:
                         send(f"[{ws_id}] Riego DENEGADO: la estación no está conectada", conn)
+                    elif ws_id in alertas_clima:
+                        registrar_evento(f"Riego DENEGADO en {ws_id}: alerta meteorológica activa")
+                        send(f"[{ws_id}] Riego DENEGADO: alerta meteorológica activa ({alertas_clima.get(ws_id, '')})", conn)
                     elif not check_irrigation(ws_id):
-                        send(f"[{ws_id}] Riego DENEGADO: estación no disponible ({datos[POS_STATUS]})", conn)
+                        if datos[POS_STATUS] == "OUT_OF_SERVICE":
+                            registrar_evento(f"WS {ws_id} no disponible. WS fuera de servicio.")
+                            send(f"[{ws_id}] Riego DENEGADO: WS {ws_id} no disponible. WS fuera de servicio.", conn)
+                        else:
+                            send(f"[{ws_id}] Riego DENEGADO: estación no disponible ({datos[POS_STATUS]})", conn)
                     else:
                         send(f"[{ws_id}] Solicitando autorización a la estación...", conn)
                         send_ws("SOLENOID#OPEN", conn_ws, ws_id)
@@ -479,6 +588,7 @@ if __name__ == "__main__":
         sys.exit("[ERROR] Faltan las variables TOKEN_SECRET, TLS_CERT o TLS_KEY")
     contexto_tls = crear_contexto_tls()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # permite reiniciar Central sin esperar
     server.bind(ADDR)
     
     print("Conectado central")

@@ -208,6 +208,7 @@
                     <th style="width: 260px;">Location</th>
                     <th style="width: 200px;">Accumulated Volume</th>
                     <th style="width: 160px;">Status</th>
+                    <th style="width: 300px;">Weather</th>
                 </tr>
             </thead>
             <tbody id="cuerpoTabla"></tbody>
@@ -235,6 +236,7 @@
         const POS_LOCATION = 1;
         const POS_VOLUME = 2;
         const POS_STATUS = 3;
+        const POS_WEATHER = 4;
 
         const MAX_FALLOS_DESCONEXION = 3;
 
@@ -441,7 +443,10 @@
                     const tdSt = document.createElement("td");
                     tdSt.textContent = status ?? "";
 
-                    tr.append(tdId, tdLoc, tdVol, tdSt);
+                    const tdWeather = document.createElement("td");
+                    const clima = est[POS_WEATHER];
+                    tdWeather.textContent = clima ? `⚠ Alerta: ${clima}` : "OK";
+                    tr.append(tdId, tdLoc, tdVol, tdSt, tdWeather);
                     cuerpoTabla.appendChild(tr);
                 }
 

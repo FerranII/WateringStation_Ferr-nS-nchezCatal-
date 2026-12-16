@@ -71,59 +71,99 @@ def is_alerta(datos):
     if mensaje: return True, ", ".join(mensaje)
     return False, f"clima favorable ({temp} ºC)"
 
+MSG_OPENWEATHER = "Imposible acceder al clima. Conexión con OpenWeather no disponible."
+
+
 def consultar_clima(api_key, ciudad):
+    """Devuelve (alerta, detalle). alerta es None si no se ha podido consultar."""
     if not api_key:
-        return None, "API_KEY de OpenWeather no configurada"
+        return None, "API_KEY de OpenWeather no configurada."
     try:
         resp = requests.get(
             WEATHER_URL,
             params={"q": ciudad, "appid": api_key, "units": "metric"},
             timeout=8,
         )
-        if resp.status_code != 200:
-            return None, f"Imposible acceder al clima de '{ciudad}' (HTTP {resp.status_code})."
-        return is_alerta(resp.json())
     except requests.RequestException:
-        return None, "Imposible acceder al clima. Conexión con OpenWeather no disponible"
+        return None, MSG_OPENWEATHER
+    if resp.status_code == 401:
+        return None, "API_KEY de OpenWeather no válida (HTTP 401)."
+    if resp.status_code == 404:
+        return None, f"Ciudad '{ciudad}' no encontrada en OpenWeather."
+    if resp.status_code != 200:
+        return None, f"Imposible acceder al clima de '{ciudad}' (HTTP {resp.status_code})."
+    try:
+        return is_alerta(resp.json())
+    except ValueError:
+        return None, MSG_OPENWEATHER
 
-ultimos_avisos = {}
+
+ultimos_avisos = {}     # ws -> ultimo mensaje de error mostrado en consola
+errores_enviados = {}   # ws -> ultimo error comunicado a Central
+api_caida = False
 
 
 def avisar(ws_id, mensaje):
-    """Escribe el error de una WS solo cuando cambia, para no tapar el menú."""
+    """Escribe el error de una WS solo cuando cambia, para no tapar el menu."""
     if ultimos_avisos.get(ws_id) != mensaje:
         ultimos_avisos[ws_id] = mensaje
         print(f"\n{ws_id}: {mensaje}")
 
 
-def enviar_alerta(config, lock, ws_id, alerta, ciudad, motivo):
+def llamar_api(config, lock, rutas, payload):
+    """POST a API_Central. Devuelve (ok, detalle). Controla los avisos de caida y restauracion."""
+    global api_caida
     with lock:
         base_url = config["api_central_url"].rstrip("/")
-
-    payload = {
-        "ws_id": ws_id,
-        "location": ciudad,
-        "alert": alerta,
-        "reason": motivo,
-    }
-
-    for url in (f"{base_url}/ws/{ws_id}/weather-alert", f"{base_url}/weather/alert"):
+    for ruta in rutas:
         try:
-            resp = requests.post(url, json=payload, timeout=8)
-            if resp.status_code in (200, 201, 204):
-                tipo = "ALERTA" if alerta else "CANCELACIÓN"
-                print(f"[{tipo}] {ws_id} ({ciudad}): {motivo}")
-                ultimos_avisos.pop(ws_id, None)
-                return True
-            if resp.status_code != 404:
-                avisar(ws_id, f"Error de API_Central ({resp.status_code}): {resp.text.strip()}")
-                return False
-        except requests.RequestException as e:
-            avisar(ws_id, f"No se pudo conectar con API_Central ({url})")
-            return False
+            resp = requests.post(base_url + ruta, json=payload, timeout=8)
+        except requests.RequestException:
+            if not api_caida:
+                api_caida = True
+                print("\n[ERROR] API_Central no responde. Se reintentará en la siguiente consulta.")
+            return False, "API_Central no responde"
+        if api_caida:
+            api_caida = False
+            print("\n[INFO] Conexión con API_Central restablecida.")
+        if resp.status_code in (200, 201, 204):
+            return True, ""
+        if resp.status_code != 404:
+            try:
+                texto = resp.json().get("error", resp.text)
+            except ValueError:
+                texto = resp.text
+            return False, str(texto).strip()
+    return False, f"ningún endpoint de API_Central respondió en {base_url}"
 
-    avisar(ws_id, f"Ningún endpoint de alerta respondió correctamente en {base_url}.")
-    return False
+
+def enviar_estado(config, lock, ws_id, alerta, ciudad, motivo):
+    """Se envia en cada consulta: asi Central se recupera sola si se reinicia o pierde el estado."""
+    ok, detalle = llamar_api(
+        config, lock,
+        (f"/ws/{ws_id}/weather-alert", "/weather/alert"),
+        {"ws_id": ws_id, "location": ciudad, "alert": alerta, "reason": motivo},
+    )
+    if ok:
+        ultimos_avisos.pop(ws_id, None)
+    elif detalle != "API_Central no responde":
+        avisar(ws_id, f"Error de API_Central: {detalle}")
+    return ok
+
+
+def comunicar_error(config, lock, ws_id, mensaje):
+    """Informa a Central (y por tanto al Front) de que no hay clima. mensaje vacio = restaurado."""
+    if mensaje:
+        if errores_enviados.get(ws_id) == mensaje:
+            return
+    elif ws_id not in errores_enviados:
+        return
+    ok, _ = llamar_api(config, lock, ("/weather/error",), {"ws_id": ws_id, "error": mensaje})
+    if ok:
+        if mensaje:
+            errores_enviados[ws_id] = mensaje
+        else:
+            errores_enviados.pop(ws_id, None)
 
 
 def bucle_clima(config, ciudades, estados_alerta, lock, stop_event, pause_event):
@@ -143,17 +183,24 @@ def bucle_clima(config, ciudades, estados_alerta, lock, stop_event, pause_event)
             alerta, detalle = consultar_clima(api_key, ciudad)
             if alerta is None:
                 avisar(ws_id, f"({ciudad}) {detalle}")
+                comunicar_error(config, lock, ws_id, detalle)
+                continue
+
+            if ws_id in ultimos_avisos or ws_id in errores_enviados:
+                if ws_id in errores_enviados:
+                    print(f"\n[INFO] {ws_id}: clima de '{ciudad}' disponible de nuevo.")
+                ultimos_avisos.pop(ws_id, None)
+                comunicar_error(config, lock, ws_id, "")
+
+            if not enviar_estado(config, lock, ws_id, alerta, ciudad, detalle):
                 continue
 
             with lock:
                 anterior = estados_alerta.get(ws_id)
-                cambio = anterior is not alerta
-
-            if cambio and (alerta or anterior is True):
-                if not enviar_alerta(config, lock, ws_id, alerta, ciudad, detalle):
-                    continue  # no se guarda el estado: se reintenta en la siguiente vuelta
-            with lock:
-                estados_alerta[ws_id] = alerta
+                estados_alerta[ws_id] = (alerta, ciudad)
+            if anterior != (alerta, ciudad):
+                etiqueta = "ALERTA" if alerta else "CLIMA FAVORABLE"
+                print(f"\n[{etiqueta}] {ws_id} ({ciudad}): {detalle}")
 
         stop_event.wait(INTERVALO)
 
@@ -177,14 +224,14 @@ def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause
         if op == "1":
             ws_id = input("ID de la WS: ").strip()
             ciudad = input("Ciudad: ").strip()
-            if ws_id and ciudad:
+            if ws_id.upper().startswith("WS") and ciudad:
                 with lock:
                     ciudades[ws_id] = ciudad
                     estados_alerta.pop(ws_id, None)
                 guardar_ciudades(ruta_archivo, ciudades, lock)
                 print(f"{ws_id} -> '{ciudad}' actualizada en caliente.")
             else:
-                print("ID y ciudad obligatorios.")
+                print("Indica el ID de la WS (por ejemplo WS-08) y la ciudad.")
 
         elif op == "2":
             cargar_ciudades(ruta_archivo, ciudades, lock)
@@ -221,13 +268,17 @@ def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause
 
 
 def main():
-    if len(sys.argv) < 3:
+    # Parametros por argumentos o, si no se indican, por variables de entorno (la API key no queda en el historial)
+    api_key = (sys.argv[1].strip() if len(sys.argv) > 1 else "") or os.environ.get("OPENWEATHER_API_KEY", "")
+    api_url = (sys.argv[2].strip() if len(sys.argv) > 2 else "") or os.environ.get("API_CENTRAL_URL", "")
+    if not api_url:
         print("Uso: python WM_W.py <OPENWEATHER_API_KEY> <URL_API_CENTRAL> [ARCHIVO_JSON]")
+        print("     (o define OPENWEATHER_API_KEY y API_CENTRAL_URL)")
         sys.exit(1)
 
     config = {
-        "api_key": sys.argv[1].strip(),
-        "api_central_url": sys.argv[2].strip(),
+        "api_key": api_key,
+        "api_central_url": api_url,
     }
     ruta_archivo = (
         os.path.join(BASE_DIR, os.path.basename(sys.argv[3].strip()))

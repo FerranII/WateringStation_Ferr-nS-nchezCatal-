@@ -63,7 +63,8 @@ app.get("/api/ws", async (req, res) => {
             est.id,
             est.location,
             est.volume,
-            est.status
+            est.status,
+            est.weather ?? null
         ]);
         const conteo = {
             AVAILABLE: 0,

@@ -70,12 +70,14 @@ def obtener_resumen_central():
         raise RuntimeError("Respuesta vacía de WM_Central")
     datos = json.loads(respuesta)
     filas = datos.get("estaciones") or []
+    alertas = datos.get("alertas") or {}
     estaciones = [
         {
             "id": f[0],
             "location": f[1],
             "volume": f[2],
             "status": f[3],
+            "weather": alertas.get(f[0]),
         }
         for f in filas
     ]
@@ -139,6 +141,32 @@ def borrar_estacion(ws_id):
         return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
 
 
+@app.route("/ws/<ws_id>/revoke", methods=["POST"])
+def revocar_estacion(ws_id):
+    try:
+        enviar_orden(f"REVOKE#{ws_id}")
+        return jsonify({"ok": True, "message": "Claves revocadas"}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
+
+
+def limpiar(texto, maximo=200):
+    return str(texto or "").replace("#", " ").replace("\r", " ").replace("\n", " ")[:maximo]
+
+
+@app.route("/weather/error", methods=["POST"])
+def recibir_error_clima():
+    data = request.get_json(silent=True) or {}
+    estacion_id = limpiar(data.get("ws_id"), 40)
+    if not estacion_id:
+        return jsonify({"ok": False, "error": "Falta ws_id"}), 400
+    try:
+        enviar_orden(f"WEATHER_ERR#{estacion_id}#{limpiar(data.get('error'))}")
+        return jsonify({"ok": True}), 200
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Error comunicando con WM_Central: {e}"}), 503
+
+
 @app.route("/ws/<ws_id>/weather-alert", methods=["POST"])
 @app.route("/weather/alert", methods=["POST"])
 def recibir_alerta_clima(ws_id=None):
@@ -152,9 +180,8 @@ def recibir_alerta_clima(ws_id=None):
         return jsonify({"ok": False, "error": "Falta ws_id"}), 400
 
     try:
-        # Si hay alerta climática, cerramos/paramos; si se cancela, reactivamos a AVAILABLE
-        comando = f"SOLENOID#{estacion_id}#CLOSE" if alerta else f"ACTIVATE#{estacion_id}"
-        enviar_orden(comando)
+        # Central decide: riego en curso termina antes de pasar a fuera de servicio; al cancelar restaura
+        enviar_orden(f"WEATHER#{limpiar(estacion_id, 40)}#{1 if alerta else 0}#{limpiar(motivo)}")
         return jsonify({
             "ok": True,
             "ws_id": estacion_id,
