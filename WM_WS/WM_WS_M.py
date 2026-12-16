@@ -16,6 +16,7 @@ HEADER = 64
 FORMAT = 'utf-8'
 REINTENTO_S = 5
 REGISTRY_URL = os.environ.get("REGISTRY_URL", "")
+ENGINE_HOST = os.environ.get("ENGINE_HOST", "localhost")  # en Docker, el nombre del contenedor del Engine
 
 central = None          # socket cifrado con la Central (None = desconectado)
 engine = None           # socket con el Engine
@@ -64,7 +65,7 @@ def cerrar(sock):
 
 ########## ENGINE ##########
 def conectar_engine():
-    s = socket.create_connection(("localhost", PORT_WS), timeout=5)
+    s = socket.create_connection((ENGINE_HOST, PORT_WS), timeout=5)
     send(f"REGISTRO_M#{ID_ESTACION}", s)
     if not recv_msg(s).startswith("STATUS#OK"):
         s.close()
@@ -269,5 +270,8 @@ if __name__ == "__main__":
                 bloqueado = None
                 ultimo_error = None
                 despertar.set()
-    except (EOFError, KeyboardInterrupt):
+    except KeyboardInterrupt:
         pass
+    except EOFError:  # sin terminal (docker sin -it): sigue funcionando, solo sin menú
+        print("Sin terminal: el Monitor sigue funcionando sin menú.")
+        threading.Event().wait()

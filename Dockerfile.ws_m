@@ -1,0 +1,16 @@
+# WM_WS_M (Monitor de la estacion). Se ejecuta en el PC 2.
+FROM python:3.10-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+
+RUN pip install --no-cache-dir requests cryptography
+
+# central.crt es el certificado publico de WM_Central (no es secreto)
+COPY WM_WS/WM_WS_M.py WM_WS/cifrado.py WM_WS/central.crt WM_WS/
+
+# Obligatorias al arrancar: CENTRAL_HOST, CENTRAL_PORT, REGISTRY_URL (https://...)
+# Opcional: WS_PASSWORD (si falta, la pide por teclado; hace falta "docker run -it")
+ENV PORT_WS=5000 ENGINE_HOST=localhost WS_ID=WS-01 WS_LOCATION=Alicante
+
+CMD ["sh", "-c", "exec python -u WM_WS/WM_WS_M.py \"$PORT_WS\" \"$CENTRAL_HOST\" \"$CENTRAL_PORT\" \"$WS_ID\" \"$WS_LOCATION\""]

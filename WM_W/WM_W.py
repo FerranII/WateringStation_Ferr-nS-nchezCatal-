@@ -303,6 +303,9 @@ def main():
 
     try:
         menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause_event)
+    except EOFError:  # sin terminal (docker sin -it): sigue consultando, solo sin menú
+        print("Sin terminal: Weather sigue funcionando sin menú.")
+        stop_event.wait()
     except KeyboardInterrupt:
         print("\nInterrumpido.")
         pause_event.clear()

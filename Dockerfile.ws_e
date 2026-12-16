@@ -1,0 +1,13 @@
+# WM_WS_E (Engine de la estacion). Se ejecuta en el PC 2.
+FROM python:3.10-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+
+COPY WM_WS/WM_WS_E.py WM_WS/WM_WS_E.py
+
+# Argumentos del Engine: <IP_Queue> <PORT_Queue> <PORT_Monitor> <Flow_meter>
+ENV QUEUE_HOST=localhost QUEUE_PORT=9092 PORT_WS=5000 FLOW=5
+EXPOSE 5000
+
+CMD ["sh", "-c", "exec python -u WM_WS/WM_WS_E.py \"$QUEUE_HOST\" \"$QUEUE_PORT\" \"$PORT_WS\" \"$FLOW\""]

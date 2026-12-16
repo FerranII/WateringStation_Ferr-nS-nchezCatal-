@@ -1,0 +1,21 @@
+# WM_FO (operario de campo). Se ejecuta en el PC 1.
+# Es una aplicacion con ventana (Tkinter): dentro del contenedor corre en un escritorio virtual
+# y se ve desde el navegador en http://localhost:6080/vnc.html (no hace falta instalar un servidor X).
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python3 python3-tk xvfb x11vnc novnc websockify fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY WM_FO/WM_FO.py WM_FO/WM_FO.py
+COPY docker/fo_entrypoint.sh /fo_entrypoint.sh
+RUN sed -i 's/\r$//' /fo_entrypoint.sh && chmod +x /fo_entrypoint.sh
+
+# Obligatorias: CENTRAL_HOST y CENTRAL_PORT
+ENV OPERARIO_ID=FO-01
+EXPOSE 6080
+
+CMD ["/fo_entrypoint.sh"]
