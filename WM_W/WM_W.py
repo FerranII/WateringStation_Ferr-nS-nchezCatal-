@@ -1,249 +1,221 @@
-import json
 import os
+import socket
 import sys
+import time
 import threading
 import requests
+import base64
+import ssl
+from cifrado import cifrar, descifrar
+import getpass
+from urllib.parse import urlparse
 
-WEATHER_URL = "https://api.openweathermap.org/data/2.5/weather"
-INTERVALO = 4.0
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ARCHIVO_CIUDADES = os.path.join(BASE_DIR, "ws_locations.json")
+HEADER = 64
+SERVER = "0.0.0.0"
+FORMAT = 'utf-8'
+FIN = "FIN"
+INIT = "INIT"
 
-####JSON#########
-def inicializar_archivo(ruta, ciudades, lock):
-    if not os.path.exists(ruta):
-        try:
-            with open(ruta, "w", encoding="utf-8") as f:
-                json.dump({}, f, indent=2, ensure_ascii=False)
-            print(f"Creado archivo '{ruta}'.")
-        except Exception as e:
-            print(f"Error al crear '{ruta}': {e}")
-        return
-    cargar_ciudades(ruta, ciudades, lock)
+def send(msg, client):
+    message = msg.encode(FORMAT)
+    msg_length = len(message)
+    send_length = str(msg_length).encode(FORMAT)
+    send_length += b' ' * (HEADER - len(send_length))
+    client.send(send_length)
+    client.send(message)
+def obtener_clave(ip, puerto, ws_id, token):
+    """Se autentica en la Central por TLS y devuelve la clave de cifrado."""
+    ruta = os.environ.get("CENTRAL_CERT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "central.crt"))
+    contexto = ssl.create_default_context(cafile=ruta)  # solo se confia en el certificado de la Central
+    with socket.create_connection((ip, puerto), timeout=10) as s:
+        with contexto.wrap_socket(s, server_hostname="wm-central") as seguro:
+            send(f"AUTH#{ws_id}#{token}", seguro)
+            etiqueta, valor = recv_msg(seguro).split("#", 1)
+    if etiqueta != "KEY":
+        raise PermissionError(valor)
+    return base64.b64decode(valor)
 
+def send_central(msg, client):
+    send(cifrar(msg, CLAVE, ID_ESTACION, "WS>C"), client)
 
-def cargar_ciudades(ruta, ciudades, lock): #Leemos JSON y actualizamos ciudades
-    if not os.path.exists(ruta):
-        inicializar_archivo(ruta, ciudades, lock)
-        return
+def descifrar_central(trama):
+    if trama == "ERROR#CIFRADO":
+        raise ValueError("Mensajes con WM_Central no comprensibles (la Central rechaza la clave)")
     try:
-        with open(ruta, "r", encoding="utf-8") as f:
-            datos = json.load(f)
-        if not isinstance(datos, dict):
-            print("El JSON debe ser un diccionario {'WS_1': 'Ciudad'}.")
-            return
-        formato = {
-            str(k).strip(): str(v).strip()
-            for k, v in datos.items()
-            if str(k).strip() and str(v).strip()
-        }
-        with lock:
-            ciudades.clear()
-            ciudades.update(formato)
-        print(f"Cargadas {len(formato)} ciudades desde '{ruta}'.")
-    except Exception as e:
-        print(f"Error al leer '{ruta}': {e}")
+        return descifrar(trama, CLAVE, "C>WS")
+    except Exception:
+        raise ValueError("Mensajes con WM_Central no comprensibles")
 
+def recv_msg(client):
+    msg_length = client.recv(HEADER).decode(FORMAT)
+    if msg_length:
+        msg_length = int(msg_length.strip())
+        return client.recv(msg_length).decode(FORMAT)
+    return ""
 
-def guardar_ciudades(ruta, ciudades, lock): #Guardamos en JSON
+REGISTRY_URL = os.environ.get("REGISTRY_URL", "")
+def autenticar_en_registry(ws_id):
+    """Devuelve un token temporal, o None si el Registry deniega o no responde."""
+    destino = urlparse(REGISTRY_URL)
+    if destino.scheme != "https" and destino.hostname not in ("localhost", "127.0.0.1"):
+        print("[REGISTRY ERROR] Define REGISTRY_URL con https://")
+        return None
+
+    password = os.environ.get("WS_PASSWORD") or getpass.getpass(f"Contraseña de {ws_id}: ")
     try:
-        with lock:
-            copia = dict(ciudades)
-        with open(ruta, "w", encoding="utf-8") as f:
-            json.dump(copia, f, indent=2, ensure_ascii=False)
-    except Exception as e:
-        print(f"Error al guardar '{ruta}': {e}")
-
-########CLIMA##################
-def is_alerta(datos):
-    temp = (datos.get("main") or {}).get("temp")
-    mensaje = []
-
-    if isinstance(temp, (int, float)) and temp < 0.0:
-        mensaje.append(f"temperatura bajo 0 ºC ({temp} ºC)")
-
-    for cond in datos.get("weather") or []:
-        texto = f"{cond.get('main', '')} {cond.get('description', '')}".lower()
-        if any(p in texto for p in ("rain", "drizzle", "thunderstorm", "lluvia", "llovizna", "tormenta")):
-            mensaje.append(f"lluvia ({cond.get('description') or cond.get('main')})")
-            break
-
-    if mensaje:
-        return True, ", ".join(mensaje)
-    return False, f"clima favorable ({temp} ºC)"
-
-def consultar_clima(api_key, ciudad):
-    if not api_key:
-        return None, "API_KEY de OpenWeather no configurada."
-    try:
-        resp = requests.get(
-            WEATHER_URL,
-            params={"q": ciudad, "appid": api_key, "units": "metric"},
-            timeout=8,
-        )
-        if resp.status_code != 200:
-            return None, f"Imposible acceder al clima de '{ciudad}' (HTTP {resp.status_code})."
-        return is_alerta(resp.json())
-    except requests.RequestException:
-        return None, "Imposible acceder al clima. Conexión con OpenWeather no disponible."
-
-def enviar_alerta(config, lock, ws_id, alerta, ciudad, motivo):
-    with lock:
-        base_url = config["api_central_url"].rstrip("/")
-
-    payload = {
-        "ws_id": ws_id,
-        "location": ciudad,
-        "alert": alerta,
-        "reason": motivo,
-    }
-
-    for url in (f"{base_url}/ws/{ws_id}/weather-alert", f"{base_url}/weather/alert"):
-        try:
-            resp = requests.post(url, json=payload, timeout=8)
-            if resp.status_code in (200, 201, 204):
-                tipo = "ALERTA" if alerta else "CANCELACIÓN"
-                print(f"[{tipo}] {ws_id} ({ciudad}): {motivo}")
-                return
-            if resp.status_code != 404:
-                print(f"Error de API_Central ({resp.status_code}) en {url}: {resp.text}")
-                return
-        except requests.RequestException as e:
-            print(f"No se pudo conectar con API_Central ({url}): {e}")
-            return
-
-    print(f"Ningún endpoint de alerta respondió correctamente en {base_url}.")
-
-
-def bucle_clima(config, ciudades, estados_alerta, lock, stop_event, pause_event):
-    while not stop_event.is_set():
-        if pause_event.is_set():
-            stop_event.wait(0.5)
-            continue
-
-        with lock:
-            api_key = config["api_key"]
-            instantanea = list(ciudades.items())
-
-        for ws_id, ciudad in instantanea:
-            if stop_event.is_set() or pause_event.is_set():
-                break
-
-            alerta, detalle = consultar_clima(api_key, ciudad)
-            if alerta is None:
-                print(f"{ws_id} ({ciudad}): {detalle}")
-                continue
-
-            with lock:
-                anterior = estados_alerta.get(ws_id)
-                cambio = anterior is not alerta
-                if cambio:
-                    estados_alerta[ws_id] = alerta
-
-            if cambio and (alerta or anterior is True):
-                enviar_alerta(config, lock, ws_id, alerta, ciudad, detalle)
-
-        stop_event.wait(INTERVALO)
-
-
-def mostrar_menu(pause_event):
-    estado = "PAUSADO" if pause_event.is_set() else "ACTIVO"
-    print(f"\n--- CONTROL METEOROLÓGICO [{estado}] ---")
-    print("1. Insertar/modificar ciudad de WS")
-    print("3. Recargar ciudades desde archivo")
-    print("4. Cambiar API_KEY de OpenWeather o URL de API_Central")
-    print("k. Pausar / reanudar consultas")
-    print("q. Salir")
-
-
-def menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause_event):
-    while not stop_event.is_set():
-        mostrar_menu(pause_event)
-        op = input("Opción: ").strip()
-        op_low = op.lower()
-
-        if op == "1":
-            ws_id = input("ID de la WS: ").strip()
-            ciudad = input("Ciudad: ").strip()
-            if ws_id and ciudad:
-                with lock:
-                    ciudades[ws_id] = ciudad
-                    estados_alerta.pop(ws_id, None)
-                guardar_ciudades(ruta_archivo, ciudades, lock)
-                print(f"{ws_id} -> '{ciudad}' actualizada en caliente.")
-            else:
-                print("ID y ciudad obligatorios.")
-
-        elif op == "3":
-            cargar_ciudades(ruta_archivo, ciudades, lock)
-            with lock:
-                estados_alerta.clear()
-
-        elif op == "4":
-            nueva_key = input("Nueva API_KEY (Enter para mantener): ").strip()
-            nueva_url = input("Nueva URL API_Central (Enter para mantener): ").strip()
-            with lock:
-                if nueva_key:
-                    config["api_key"] = nueva_key
-                if nueva_url:
-                    config["api_central_url"] = nueva_url
-                estados_alerta.clear()
-            print("Configuración actualizada.")
-
-        elif op_low == "k":
-            if pause_event.is_set():
-                pause_event.clear()
-                print("Consultas REANUDADAS.")
-            else:
-                pause_event.set()
-                print("Consultas PAUSADAS.")
-
-        elif op_low == "q":
-            print("Saliendo...")
-            pause_event.clear()
-            stop_event.set()
-            break
-
+        resp = requests.post(f"{REGISTRY_URL.rstrip('/')}/auth",
+                             json={"id": ws_id, "password": password},
+                             timeout=10, allow_redirects=False)
+        if resp.status_code == 200:
+            return resp.json()["token"]
+        if resp.status_code == 401:
+            print(f"[REGISTRY ERROR] Autenticación denegada: '{ws_id}' no está registrada o la contraseña es incorrecta.")
         else:
-            print("Opción no válida.")
+            print(f"[REGISTRY ERROR] Respuesta inesperada ({resp.status_code}).")
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"[REGISTRY ERROR] WM_Registry no responde: {e}")
+    return None
 
 
-def main():
-    if len(sys.argv) < 3:
-        print("Uso: python WM_W.py <OPENWEATHER_API_KEY> <URL_API_CENTRAL> [ARCHIVO_JSON]")
+def check_engine(client_engine, client_central):
+    try:
+        while True:
+            msg = "Health-Check"
+            
+            send(msg, client_engine)
+            print(f"Enviado al Engine: {msg}")
+            msg_length = client_engine.recv(HEADER).decode(FORMAT)
+            if msg_length:
+                msg_length = int(msg_length.strip())
+                msg_engine = client_engine.recv(msg_length).decode(FORMAT)
+                print(f"Datos recibidos del Engine: {msg_engine}")
+                
+                trama_Health_Central = None
+                partes = msg_engine.split("#")
+                if "HEALTH_UPDATE" in msg_engine:
+                    datos_engine = "#".join(partes[1:])
+                    trama_Health_Central = f"STATUS_ENGINE#{ID_ESTACION}#{datos_engine}"
+                
+                if trama_Health_Central: send_central(trama_Health_Central, client_central)
+            time.sleep(1.0)
+            
+    except Exception as e:
+        print(f"[ERROR] Conexión interrumpida con el Engine o Central: {e}")
+        try:
+            trama_Averia_Central = f"STATUS_ENGINE#{ID_ESTACION}#LEAK"
+            send_central(trama_Averia_Central, client_central)
+        except:
+            pass
+            
+    finally:
+        client_engine.close()
+
+def handle_central(client_engine, client_central):
+    try:
+        while True:
+            msg_length = client_central.recv(HEADER).decode(FORMAT)
+            if msg_length:
+                msg_length = int(msg_length.strip())
+                msg_central = descifrar_central(client_central.recv(msg_length).decode(FORMAT))
+                
+                if "SOLENOID" in msg_central:
+                    print("recibido desde central")
+                    send(msg_central, client_engine)
+            else:
+                break
+    except Exception as e:
+        print(f"[ERROR] {e}. Reinicia el Monitor para volver a autenticarte.")
+    
+########## MAIN ##########
+#Formato: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> 
+if  (len(sys.argv) == 6):
+    PORT_WS = int(sys.argv[1])
+    IP_CENTRAL = sys.argv[2]
+    PORT_CENTRAL = int(sys.argv[3])
+    ID_ESTACION = sys.argv[4]
+    UBICACION = sys.argv[5]
+    
+    #Registry
+    TOKEN = autenticar_en_registry(ID_ESTACION)
+    if not TOKEN:
         sys.exit(1)
 
-    config = {
-        "api_key": sys.argv[1].strip(),
-        "api_central_url": sys.argv[2].strip(),
-    }
-    ruta_archivo = (
-        os.path.join(BASE_DIR, os.path.basename(sys.argv[3].strip()))
-        if len(sys.argv) >= 4 and sys.argv[3].strip()
-        else ARCHIVO_CIUDADES
-    )
-
-    ciudades = {}
-    estados_alerta = {}
-    lock = threading.Lock()
-    stop_event = threading.Event()
-    pause_event = threading.Event()
-
-    inicializar_archivo(ruta_archivo, ciudades, lock)
-
-    hilo = threading.Thread(
-        target=bucle_clima,
-        args=(config, ciudades, estados_alerta, lock, stop_event, pause_event),
-        daemon=True,
-    )
-    hilo.start()
+    print(f"[INFO] Estación '{ID_ESTACION}' autenticada en WM_Registry.")
 
     try:
-        menu(ruta_archivo, config, ciudades, estados_alerta, lock, stop_event, pause_event)
-    except KeyboardInterrupt:
-        print("\nInterrumpido.")
-        pause_event.clear()
-        stop_event.set()
+        CLAVE = obtener_clave(IP_CENTRAL, PORT_CENTRAL, ID_ESTACION, TOKEN)
+        print("[INFO] Autenticada en WM_Central, clave de cifrado recibida.")
+    except Exception as e:
+        print(f"[ERROR CRÍTICO] No se pudo autenticar en WM_Central: {e}")
+        sys.exit(1)
 
-if __name__ == "__main__":
-    main()
+    try: #Central
+        ADDR_CENTRAL = (IP_CENTRAL, PORT_CENTRAL)
+        client_central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client_central.connect(ADDR_CENTRAL)
+        
+        tramaRegistroCentral = f"REGISTRO_M#{ID_ESTACION}#{UBICACION}"
+        send_central(tramaRegistroCentral, client_central)
+        
+        respuestaCentral = descifrar_central(recv_msg(client_central))
+        print("Recibo de la Central: ", respuestaCentral)
+        respuestaEsperada = "STATUS#OK#Estacion registrada correctamente"
+
+        if respuestaCentral.strip() == respuestaEsperada:
+            print("Estación registrada en la Central")  
+        else:
+            print("ERROR: La Central rechazó el registro")
+            client_central.close()
+            sys.exit(1)
+                  
+    except Exception as e:
+        print(f"[ERROR CRÍTICO] Imposible conectar con la Central en {IP_CENTRAL}:{PORT_CENTRAL}: {e}")
+        sys.exit(1)
+    
+    
+    try: #Engine
+        ADDR_WS = ("localhost", PORT_WS)
+        client_engine = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client_engine.connect(ADDR_WS)
+        
+        tramaRegistroEngine = f"REGISTRO_M#{ID_ESTACION}"
+        send(tramaRegistroEngine, client_engine)
+        
+        respuestaEngine = recv_msg(client_engine)
+        print("Recibo del Engine: ", respuestaEngine)
+        respuestaEsperadaEngine = "STATUS#OK#Estacion conectada a Engine correctamente"
+        
+        if respuestaEngine.strip() == respuestaEsperadaEngine:
+            print("Estación conectada con el Engine")  
+        else:
+            print("ERROR: El Engine rechazó la conexión.")
+            client_engine.close()
+            if client_central:
+                client_central.close()
+            sys.exit(1)
+            
+    except Exception as e:
+        print(f"[ERROR CRÍTICO] Imposible conectar con el Engine en localhost:{PORT_WS}: {e}")
+        if client_central:
+            client_central.close()
+        sys.exit(1)
+    
+    hilo_engine = threading.Thread(target=check_engine, args=(client_engine, client_central), daemon=True)
+    hilo_engine.start()
+    hilo_central = threading.Thread(target=handle_central, args=(client_engine, client_central), daemon=True)
+    hilo_central.start()
+    
+    try:
+        while True:
+            tecla = input()
+            if tecla.strip().lower() == 'k': break
+            if tecla.strip().lower() == 'c':
+                CLAVE = os.urandom(32)
+                print("[PRUEBA] Clave local alterada.")
+    except Exception as e:
+        print(f"Error en la entrada: {e}")
+    finally:
+        client_central.close()
+        client_engine.close()
+else:
+    print ("Oops!. Parece que algo falló. Necesito estos argumentos: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> ")

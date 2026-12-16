@@ -4,6 +4,8 @@ import sys
 import time
 import threading
 import requests
+import getpass
+from urllib.parse import urlparse
 
 HEADER = 64
 SERVER = "0.0.0.0"
@@ -25,32 +27,29 @@ def recv_msg(client):
         return client.recv(msg_length).decode(FORMAT)
     return ""
 
-REGISTRY_URL = os.environ.get("REGISTRY_URL", "http://centerbeam.proxy.rlwy.net:15952")
-def connect_to_registry(ws_id, location):
-    url = f"{REGISTRY_URL.rstrip('/')}/ws_registry"
-    payload = {"id": ws_id, "location": location}
+REGISTRY_URL = os.environ.get("REGISTRY_URL", "")
+def autenticar_en_registry(ws_id):
+    """Devuelve un token temporal, o None si el Registry deniega o no responde."""
+    destino = urlparse(REGISTRY_URL)
+    if destino.scheme != "https" and destino.hostname not in ("localhost", "127.0.0.1"):
+        print("[REGISTRY ERROR] Define REGISTRY_URL con https://")
+        return None
 
+    password = os.environ.get("WS_PASSWORD") or getpass.getpass(f"Contraseña de {ws_id}: ")
     try:
-        resp = requests.post(url, json=payload, timeout=10)
-        data = resp.json() if resp.content else {}
+        resp = requests.post(f"{REGISTRY_URL.rstrip('/')}/auth",
+                             json={"id": ws_id, "password": password},
+                             timeout=10, allow_redirects=False)
+        if resp.status_code == 200:
+            return resp.json()["token"]
+        if resp.status_code == 401:
+            print(f"[REGISTRY ERROR] Autenticación denegada: '{ws_id}' no está registrada o la contraseña es incorrecta.")
+        else:
+            print(f"[REGISTRY ERROR] Respuesta inesperada ({resp.status_code}).")
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"[REGISTRY ERROR] WM_Registry no responde: {e}")
+    return None
 
-        if resp.status_code == 409:
-            check = requests.get(f"{url}/{ws_id}", timeout=10)
-            check_data = check.json() if check.content else {}
-            if check.status_code == 200 and check_data.get("ok") and check_data.get("estaciones"):
-                print(f"[REGISTRY] Estación '{ws_id}' ya registrada previamente.")
-                return True
-        if resp.status_code in (200, 201) and data.get("ok"):
-            print(f"[REGISTRY] Estación '{ws_id}' registrada correctamente.")
-            return True
-
-        print(f"[REGISTRY ERROR] Respuesta {resp.status_code}: {data}")
-        return False
-
-    except requests.RequestException as e:
-        print(f"[REGISTRY ERROR] No se pudo conectar a {url}: {e}")
-        return False
-    
 
 def check_engine(client_engine, client_central):
     try:
@@ -111,12 +110,12 @@ if  (len(sys.argv) == 6):
     UBICACION = sys.argv[5]
     
     #Registry
-    if not connect_to_registry(ID_ESTACION, UBICACION):
-        print("[ERROR CRÍTICO] No se pudo registrar/verificar la estación en WM_Registry.")
+    TOKEN = autenticar_en_registry(ID_ESTACION)
+    if not TOKEN:
         sys.exit(1)
-        
-    print(f"[INFO] Estación '{ID_ESTACION}' verificada en WM_Registry.")
-        
+
+    print(f"[INFO] Estación '{ID_ESTACION}' autenticada en WM_Registry.")
+
     try: #Central
         ADDR_CENTRAL = (IP_CENTRAL, PORT_CENTRAL)
         client_central = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -184,3 +183,8 @@ if  (len(sys.argv) == 6):
         client_engine.close()
 else:
     print ("Oops!. Parece que algo falló. Necesito estos argumentos: <PORT_WS> <IP_CENTRAL> <PORT_CENTRAL> <ID_ESTACION> <UBICACION> ")
+    
+"""
+$env:REGISTRY_URL="https://wmregistry-production-26dab866.up.railway.app"
+$env:REGISTRY_API_KEY="clave_api_registry_segura_2026_123456"
+"""

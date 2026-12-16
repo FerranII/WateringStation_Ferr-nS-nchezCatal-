@@ -2,3 +2,5 @@ kafka-python
 sympy
 flask
 requests
+PyJWT
+cryptography

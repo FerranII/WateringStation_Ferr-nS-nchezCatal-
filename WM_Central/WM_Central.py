@@ -1,6 +1,12 @@
 import socket
 import threading
 import json
+import base64
+import sys
+import ssl
+import tempfile
+import jwt
+from cifrado import cifrar, descifrar
 import time
 import sqlite3
 import os
@@ -35,6 +41,57 @@ def recvall(conn, n):
         chunks.append(parte)
         recibido += len(parte)
     return b"".join(chunks)
+
+
+TOKEN_SECRET = os.environ.get("TOKEN_SECRET", "")  # el mismo que en WM_Registry
+claves_ws = {}  # clave AES de cada WS, solo en memoria
+
+
+def crear_contexto_tls():
+    with tempfile.TemporaryDirectory() as carpeta:
+        rutas = []
+        for variable in ("TLS_CERT", "TLS_KEY"):
+            ruta = os.path.join(carpeta, variable)
+            with open(ruta, "wb") as f:
+                f.write(base64.b64decode(os.environ[variable]))
+            rutas.append(ruta)
+        contexto = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        contexto.load_cert_chain(*rutas)
+    return contexto
+
+
+def autenticar_ws(conn, addr):
+    """Canal TLS: recibe AUTH#id#token y devuelve la clave de cifrado."""
+    conn.settimeout(10)
+    with contexto_tls.wrap_socket(conn, server_side=True) as seguro:
+        cabecera = recvall(seguro, HEADER)
+        longitud = int(cabecera.decode(FORMAT).strip())
+        if not 0 < longitud <= 4096:
+            raise ValueError("Longitud no valida")
+        etiqueta, ws_id, token = recvall(seguro, longitud).decode(FORMAT).split("#", 2)
+        try:
+            datos = jwt.decode(token, TOKEN_SECRET, algorithms=["HS256"], options={"require": ["exp", "sub"]})
+            if etiqueta != "AUTH" or datos["sub"] != ws_id:
+                raise jwt.InvalidTokenError("el token es de otra estacion")
+        except jwt.InvalidTokenError as e:
+            print(f"[AUDITORIA] {time.strftime('%Y-%m-%d %H:%M:%S')} | {ws_id} | {addr[0]} | AUTENTICACION_FALLIDA | {e}")
+            send("DENEGADO#Token no valido o caducado", seguro)
+            return
+        clave = os.urandom(32)
+        with LOCK_MONITORES:
+            claves_ws[ws_id] = clave
+        send(f"KEY#{base64.b64encode(clave).decode()}", seguro)
+        print(f"[AUDITORIA] {time.strftime('%Y-%m-%d %H:%M:%S')} | {ws_id} | {addr[0]} | AUTENTICACION_OK | clave entregada")
+
+
+def send_ws(msg, conn, ws_id):
+    send(cifrar(msg, claves_ws[ws_id], ws_id, "C>WS"), conn)
+
+
+def error_cifrado(conn, ws_id, addr):
+    print(f"[CIFRADO] Imposible conectar con WS {ws_id} ({addr[0]}). Mensajes no comprensibles.")
+    send_kafka("ERROR_CIFRADO (mensajes no comprensibles)", ws_id, "OFFLINE")
+    send("ERROR#CIFRADO", conn)
 
 
 def send(msg, client):
@@ -202,8 +259,14 @@ def handle_client(conn, addr):
     global NUMERO_CLIENTES
     connected = True
     id_registro = None
+    id_cifrado = None  # estacion que ha demostrado tener su clave
     print(f"[NUEVA CONEXION] {addr} connected.")
     try:
+        # Un saludo TLS empieza por el byte 0x16; el resto de clientes empieza por la cabecera numerica
+        if conn.recv(1, socket.MSG_PEEK) == b"\x16":
+            autenticar_ws(conn, addr)
+            connected = False
+
         while connected:
             raw_len = recvall(conn, HEADER)
             if not raw_len:
@@ -213,6 +276,24 @@ def handle_client(conn, addr):
             if raw_msg is None:
                 break
             msg = raw_msg.decode(FORMAT)
+
+            if msg.startswith("ENC#"):
+                ws_id = msg.split("#", 2)[1]
+                clave = claves_ws.get(ws_id)
+                try:
+                    if not clave or id_cifrado not in (None, ws_id):
+                        raise ValueError("sin clave")
+                    msg = descifrar(msg, clave, "WS>C")
+                    partes = msg.split("#")
+                    if partes[0] not in ("REGISTRO_M", "STATUS_ENGINE") or partes[1] != ws_id:
+                        raise ValueError("trama no permitida")
+                except Exception:
+                    error_cifrado(conn, ws_id, addr)
+                    break
+                id_cifrado = ws_id
+            elif id_cifrado or "REGISTRO_M" in msg or "STATUS_ENGINE" in msg:
+                print(f"[CIFRADO] Rechazada trama de estacion sin cifrar desde {addr[0]}")
+                break
 
             if msg == FIN:
                 connected = False
@@ -225,7 +306,7 @@ def handle_client(conn, addr):
                     print(f"Recibida trama registro - ID: {ID_ESTACION} | Location: {LOCATION}")
                     with LOCK_MONITORES:
                         clientes_monitores[ID_ESTACION] = conn
-                    send("STATUS#OK#Estacion registrada correctamente", conn)
+                    send_ws("STATUS#OK#Estacion registrada correctamente", conn, ID_ESTACION)
                     conn.settimeout(LATIDO_TIMEOUT)
                     conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
@@ -234,7 +315,7 @@ def handle_client(conn, addr):
                     actualizar_estado_WS(ID_ESTACION, "AVAILABLE")
                     send_kafka("REGISTRO_ESTACION", ID_ESTACION, "AVAILABLE", LOCATION)
                 else:
-                    send("STATUS#ERROR#Trama incorrecta", conn)
+                    send_ws("STATUS#ERROR#Trama incorrecta", conn, id_cifrado)
 
             elif "REGISTRO_FO" in msg:
                 partes = msg.split('#')
@@ -282,7 +363,7 @@ def handle_client(conn, addr):
                     with LOCK_MONITORES:
                         conn_ws = clientes_monitores.get(ws_id)
                     if conn_ws:
-                        send(f"SOLENOID#{accion}", conn_ws)
+                        send_ws(f"SOLENOID#{accion}", conn_ws, ws_id)
                         if accion == "OPEN":
                             actualizar_estado_WS(ws_id, "WATERING")
                         elif accion == "CLOSE":
@@ -333,7 +414,7 @@ def handle_client(conn, addr):
                         send(f"[{ws_id}] Riego DENEGADO: estación no disponible ({datos[POS_STATUS]})", conn)
                     else:
                         send(f"[{ws_id}] Solicitando autorización a la estación...", conn)
-                        send("SOLENOID#OPEN", conn_ws)
+                        send_ws("SOLENOID#OPEN", conn_ws, ws_id)
                         actualizar_estado_WS(ws_id, "WATERING")
                         send(f"[{ws_id}] Riego AUTORIZADO. Abriendo válvula", conn)
                 else:
@@ -371,6 +452,9 @@ def check_irrigation(ID):
 
 
 if __name__ == "__main__":
+    if len(TOKEN_SECRET) < 32 or not os.environ.get("TLS_CERT") or not os.environ.get("TLS_KEY"):
+        sys.exit("[ERROR] Faltan las variables TOKEN_SECRET, TLS_CERT o TLS_KEY")
+    contexto_tls = crear_contexto_tls()
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind(ADDR)
     
