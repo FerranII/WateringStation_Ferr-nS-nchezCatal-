@@ -18,7 +18,8 @@ async function apiCentralRequest(endpoint, options = {}, retries = 1) {
 
     for (let attempt = 0; attempt <= retries; attempt++) {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 10000);
+        const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs || 10000);
+        const inicio = Date.now();
 
         try {
             const res = await fetch(url, {
@@ -46,6 +47,8 @@ async function apiCentralRequest(endpoint, options = {}, retries = 1) {
             }
         } finally {
             clearTimeout(timeoutId);
+            const ms = Date.now() - inicio;
+            if (ms > 1000) console.warn(`[LENTO] ${endpoint} ha tardado ${ms} ms`);
         }
     }
 
@@ -54,7 +57,7 @@ async function apiCentralRequest(endpoint, options = {}, retries = 1) {
 
 app.get("/api/ws", async (req, res) => {
     try {
-        const result = await apiCentralRequest("/ws", { method: "GET" }, 1);
+        const result = await apiCentralRequest("/ws", { method: "GET", timeoutMs: 3000 }, 0);
         const estacionesObj = Array.isArray(result.estaciones) ? result.estaciones : [];
         const estaciones = estacionesObj.map((est) => [
             est.id,

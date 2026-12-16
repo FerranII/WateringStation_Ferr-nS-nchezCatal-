@@ -171,7 +171,6 @@ def send_kafka(tipo_evento, id_estacion, estado, ubicacion=""):
             "timestamp": time.time()
         }
         producer.send("Watering_Station", value=mensaje)
-        producer.flush()
         print(f"[KAFKA] Evento enviado: {tipo_evento} -> Estación {id_estacion}")
     except Exception as e:
         print(f"[KAFKA ERROR] Fallo al enviar mensaje a Kafka: {e}")

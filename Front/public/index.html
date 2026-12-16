@@ -375,7 +375,7 @@
             }
             refrescoEnCurso = true;
             try {
-                const res = await fetch("/api/ws");
+                const res = await fetch("/api/ws", { cache: "no-store", signal: AbortSignal.timeout(4000) });
                 const payload = await res.json();
 
                 if (!payload.ok || payload.connected === false || !payload.data) {
@@ -466,8 +466,13 @@
         }, 500);
 
         appendKafkaLog("[INFO] Conectado al panel web. Esperando eventos...");
-        refrescarInterfaz();
-        setInterval(refrescarInterfaz, 1000);
+        // La siguiente consulta se programa cuando termina la anterior
+        async function cicloRefresco() {
+            const inicio = Date.now();
+            await refrescarInterfaz();
+            setTimeout(cicloRefresco, Math.max(0, 1000 - (Date.now() - inicio)));
+        }
+        cicloRefresco();
     </script>
 </body>
 
